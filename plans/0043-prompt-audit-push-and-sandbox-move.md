@@ -12,7 +12,7 @@ A `/claude-api prompt-audit` of this repository, run on 2026-12-04 against Claud
 
 ## Decision
 
-The user chose, on 2026-12-05, to resolve the push conflict by loosening the rule rather than restricting the skill. On 2026-12-07 the user suggested dropping the `Bash(git push *)` ask rule instead of keeping a prompt on every push; this plan does that, pending the user's edit of `settings.json`.
+The user chose, on 2026-12-05, to resolve the push conflict by loosening the rule rather than restricting the skill. On 2026-12-07 the user suggested dropping the `Bash(git push *)` ask rule instead of keeping a prompt on every push; this plan does that, and the user approved the `settings.json` edit, applied on 2026-12-09 before this plan's commit.
 
 - **Granted:** approving a task is standing permission to push its feature branch to the branch of the same name on `origin` with a plain `git push` (no force, no other refs or tags), and to report each push.
 - **Still needs explicit permission:** pushing `main`, `master` or `develop`, deleting a remote branch, rebasing. Force pushes stay banned (`CLAUDE.md` § Git Operations, "NEVER force-push").
@@ -22,7 +22,7 @@ The user chose, on 2026-12-05, to resolve the push conflict by loosening the rul
 ## What is lost
 
 - **Outside auto mode,** nothing: `git push` is in no `allow` rule, so it prompts as an unlisted command.
-- **In auto mode,** an explicit push to `main`, `master` or `develop` still prompts, through the `ask` rules above. What no rule can match by text is left to the classifier: a bare `git push` or a configured push refspec that sends the branch somewhere protected, force given in a bundled flag (`-vf`) or set in a configured refspec, and a mirror remote. It is a model's judgment, not a deterministic check; the local hook still keeps local `main`, `master` and `develop` merge-only, so a bare push reaches a protected remote branch only from a local branch the hook let through, and the GitHub ruleset blocks force pushes and deletion (not fast-forwards) on public repositories only.
+- **In auto mode,** an explicit push to `main`, `master` or `develop` still prompts, through the `ask` rules listed under Changes. What no rule can match by text is left to the classifier: a bare `git push` or a configured push refspec that sends the branch somewhere protected, force given in a bundled flag (`-vf`) or set in a configured refspec, and a mirror remote. It is a model's judgment, not a deterministic check; the local hook still keeps local `main`, `master` and `develop` merge-only, but it guards no push: a configured refspec can send a feature branch's commits to a protected remote branch, and the GitHub ruleset blocks force pushes and deletion (not fast-forwards) on public repositories only.
 - **A project whose own `CLAUDE.md` wants every push asked** keeps that by saying so there; the global rule is the default, as for Git-flow.
 
 ## Changes

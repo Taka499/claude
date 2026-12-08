@@ -82,7 +82,7 @@ On 3, read the message and do not force the step another way. A step that failed
 5. **Stopping before it is done:** `release N --branch <branch> --reason "…"`. It returns to Todo with your reason as a comment. Only the branch holding the claim may release it.
 6. **Done:** a finished branch that is not merged yet is not Done. Which way the issue closes depends on how the project merges. Its `CLAUDE.md` says which.
    - **Through PRs:**
-     1. Push the branch.
+     1. Push the branch: a plain `git push` to its same-named branch on `origin`, which an approved task may do without asking (global `CLAUDE.md` § Git Operations), unless the project's own `CLAUDE.md` wants pushes asked.
      2. Open a PR into the integration branch, sandboxed: `gh pr create --base develop --title … --body "Closes #N"`. Follow it with the evidence the merge request needs: checks, the Codex verdict, the ExecPlan.
      3. The user merges it on GitHub. GitHub then closes the issue, and the board's "Item closed" workflow moves it to Done; there is nothing to run.
 
