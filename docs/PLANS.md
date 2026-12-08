@@ -10,7 +10,7 @@ Throughout this document, "the reader" or "novice" means a coding agent in a fre
 
 Not every task warrants an ExecPlan. If the scope is unclear, start with a quick read-only exploration of the codebase and a conversation with the user about whether the work is complex enough to need a formal plan. That conversation is ephemeral — it produces no artifact — so never use it as a substitute for the ExecPlan's own exploration milestones. If a task does warrant an ExecPlan, start writing one immediately; embed uncertainty and exploration into its early milestones rather than conducting research in a separate phase that goes unrecorded.
 
-When authoring an executable specification (ExecPlan), follow PLANS.md _to the letter_. If it is not in your context, refresh your memory by reading the entire PLANS.md file. Be thorough in reading (and re-reading) source material to produce an accurate specification. When creating a spec, start from the skeleton and flesh it out as you do your research.
+When authoring an executable specification (ExecPlan), follow PLANS.md: a session with no memory of this one can resume only from a plan in this shape. If it is not in your context, read the entire PLANS.md file. Base the specification on the source material itself, read before you write about it. When creating a spec, start from the skeleton and flesh it out as you do your research.
 
 When implementing an executable specification (ExecPlan), do not prompt the user for "next steps"; simply proceed to the next milestone. Keep all sections up to date, add or split entries in the list at every stopping point to affirmatively state the progress made and next steps. Resolve ambiguities autonomously, and commit frequently. When the agent supports task tracking, create a task for each milestone and mark it complete on finishing, giving the user live visibility into progress. For large plans with independent milestones, consider delegating milestones to parallel agents running in isolated working copies so they can proceed without conflicts.
 
@@ -20,7 +20,7 @@ When researching a design with challenging requirements or significant unknowns,
 
 ## Requirements
 
-NON-NEGOTIABLE REQUIREMENTS:
+Every ExecPlan meets these requirements:
 
 * Every ExecPlan must be fully self-contained. Self-contained means that in its current form it contains all knowledge and instructions needed for a novice to succeed.
 * Every ExecPlan is a living document. Contributors are required to revise it as progress is made, as discoveries occur, and as design decisions are finalized. Each revision must remain fully self-contained.
