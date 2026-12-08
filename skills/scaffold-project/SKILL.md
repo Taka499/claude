@@ -40,7 +40,7 @@ Refuse if the target path exists; never merge into an existing directory. This s
 5. **Write the session's captures**, if any, into their homes: ADRs under `docs/adr/` per `docs/adr/README.md`, the ExecPlan draft under `docs/plans/` per `docs/PLANS.md`. This step belongs to whichever skill invoked this one (`grill-me`, usually); do it here only when running standalone with captures in hand.
 6. **Create the GitHub repository and its task board, on the user's go.** Every new project keeps its tasks on a GitHub board (the `Taka499/claude` repo's `plans/0033-task-board-default.md`, D2), so the board comes with the repository.
    - **Ask once, naming everything:** "create `<owner>/<name>` (<public or private>) on GitHub, add it as `origin`, and set up its task board?"
-   - **Then run each command on its own.** Where Claude Code's sandbox is on, run them outside it: a repository that does not exist yet is in no project token's scope, so `gh` needs the user's login from the keychain (global `CLAUDE.md` § Git Operations).
+   - **Then run each command on its own.** Where Claude Code's sandbox is on, run them outside it: a repository that does not exist yet is in no project token's scope, so `gh` needs the user's login from the keychain (`~/.claude/docs/claude-code.md` § `gh` and git under the sandbox).
 
          gh repo create <owner>/<name> --<public|private> --source <target> --remote origin
          python3 -I ~/.claude/skills/task-board/setup_board.py <owner>/<name> --checkout <target>

@@ -6,7 +6,7 @@ board, so no session has to look up the board's internal IDs, and a wrong ID can
 `.task-board.json` at the repository root, for example
     {"owner": "tia-tools", "project": 3, "repo": "tia-tools/gkms-hif-final-stats"}
 and calls `gh` with whatever login gh has: the user's own while Claude Code's sandbox is off, or the project's token
-from GH_CONFIG_DIR where it is on (global CLAUDE.md § Git Operations). The owner may be an organization or a user.
+from GH_CONFIG_DIR where it is on (~/.claude/docs/claude-code.md § gh and git under the sandbox). The owner may be an organization or a user.
 
 What it relies on, and why (plans 0031 and 0033 in the Taka499/claude repo):
 - the board through GitHub's GraphQL API only, via `gh api graphql`: GA since 2022, breaking changes announced at

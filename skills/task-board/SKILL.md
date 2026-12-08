@@ -46,7 +46,7 @@ python3 -I ~/.claude/skills/task-board/board.py <step> …
 
 `gh` runs with whatever login it has:
 - **with Claude Code's sandbox off,** the user's own;
-- **where the sandbox is on,** the project's token from its `GH_CONFIG_DIR` (global `CLAUDE.md` § Git Operations).
+- **where the sandbox is on,** the project's token from its `GH_CONFIG_DIR` (`~/.claude/docs/claude-code.md` § `gh` and git under the sandbox).
 
 A board needs the login's `project` scope. Without it every step fails with `requires one of the following scopes: ['read:project']`, and the user adds it once with `gh auth refresh -h github.com -s project`.
 
@@ -82,7 +82,7 @@ On 3, read the message and do not force the step another way. A step that failed
 5. **Stopping before it is done:** `release N --branch <branch> --reason "…"`. It returns to Todo with your reason as a comment. Only the branch holding the claim may release it.
 6. **Done:** a finished branch that is not merged yet is not Done. Which way the issue closes depends on how the project merges. Its `CLAUDE.md` says which.
    - **Through PRs:**
-     1. Push the branch; a push asks the user.
+     1. Push the branch.
      2. Open a PR into the integration branch, sandboxed: `gh pr create --base develop --title … --body "Closes #N"`. Follow it with the evidence the merge request needs: checks, the Codex verdict, the ExecPlan.
      3. The user merges it on GitHub. GitHub then closes the issue, and the board's "Item closed" workflow moves it to Done; there is nothing to run.
 
@@ -192,7 +192,7 @@ Every step reads the board first and changes only what differs. So a rerun finis
 
 **Two things the script never does:**
 - **GitHub's auto-add is never turned on.** No API can, and `sync` does its work. A board set up earlier by hand may keep it; with `file`'s race fixed it does no harm.
-- **The tokens are never touched.** While the sandbox is on, a project's token must also reach the repository: add it to the owner's token for that visibility on GitHub's token page (`~/.config/gh-tokens/<owner>-public` or `-private`, per global `CLAUDE.md` § Git Operations). No API can add a repository to a token. The token needs:
+- **The tokens are never touched.** While the sandbox is on, a project's token must also reach the repository: add it to the owner's token for that visibility on GitHub's token page (`~/.config/gh-tokens/<owner>-public` or `-private`, per `~/.claude/docs/claude-code.md` § `gh` and git under the sandbox). No API can add a repository to a token. The token needs:
   - **Repository permissions:** Issues and Pull requests, Read and write;
   - **Organization permissions,** for an organization's board:
     - **Projects, Read and write.** It reaches every board of the organization: while a public token holds it, no board of that owner may hold private data;
