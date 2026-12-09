@@ -193,6 +193,8 @@ Note the accident of good fortune in ADR 0003, and its limit. Because `~/.claude
 3. Harness-architecture decision that passes the three-gate test (hard to reverse, surprising without context, real trade-off) → ADR in `docs/adr/`. Expected to stay in the low single digits; most changes need none.
 4. PR to `master` with the rationale in the description. Merge = deploy.
 
+Tasks live on the GitHub board `Taka499` project `13`; work them with the `task-board` skill. Changes merge through PRs into `master`, the default branch, so a PR body's `Closes #N` closes its issue. The note sits here rather than in `CLAUDE.md`, because this repository's `CLAUDE.md` is the global one, loaded by every project.
+
 ## Relationship to project-template
 
 `Taka499/project-template` remains the per-project scaffold: `docs/adr/README.md` (ADR convention), `docs/plans/`, and the `CLAUDE.md` skeleton that new projects copy. Everything reusable across projects — rules, skills, stack notes — lives here instead and reaches projects through `~/.claude`.
