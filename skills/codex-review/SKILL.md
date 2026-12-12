@@ -121,11 +121,11 @@ Answer these specifically:
 2. <the invariant that must not have moved>
 
 Report every finding in this one pass, and with each one every other place the same mistake occurs.
-Number them F1, F2, ... and give each a severity: P1 (must fix), P2 (should fix before merge) or P3 (a nit).
+Number them from F<first number> on, and give each a severity: P1 (must fix), P2 (should fix before merge) or P3 (a nit).
 For each, evidence: a command you ran and what it printed, a chain of file:line references that proves it,
 or a rule quoted from the repository; and fix: the smallest change that resolves it. A finding you cannot
 back with evidence has severity UNVERIFIED, and does not block.
-<round 2 and later: Earlier findings: <every finding of the last round, by number, with its title>. Give each its
+<round 2 and later: Earlier findings: <each one `verdict.py owed` lists, by number, with its title>. Give each its
 status under earlier: FIXED, NOT FIXED or FIXED DIFFERENTLY. One you see as still open is NOT FIXED, and then
 blocks this round too.>
 Your final answer is JSON in the schema you were given.
@@ -141,7 +141,7 @@ cd "$snapshot/repo" && codex exec --sandbox read-only -c 'approval_policy="never
 
 - **The prompt goes through a file, always.** Put in a shell argument, any double quote or `$(…)` in the intent or the findings would split it or run as a command (Codex round 3 of plan 0046). `-` makes `codex exec` read the prompt from stdin, which also meets the `< /dev/null` rule above.
 - **A merge-gating review diffs the whole branch against the merge target** (`origin/<base>...HEAD`). Step 4b records that base, and `check` refuses a round whose base the merge target does not contain. A review scoped to some paths is not one to record.
-- **Round 2 and later name every finding of the last round,** because `verdict.py` requires `earlier` to give exactly those numbers a status.
+- **The earlier findings and the first number come from the record,** once step 5's answers are in: `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> owed --base origin/<base>` prints the findings still owed (blocking ones not yet marked FIXED by a later round, less those rejected with a reason) and the number new findings start from. In round 1 it prints none and F1. `verdict.py` requires `earlier` to give every owed finding a status, and refuses a new finding that reuses an earlier number, so an open finding cannot be dropped by running another round.
 - **In a worktree-isolated session (EnterWorktree),** the harness refuses a command whose quoted text trips its git check, and `-c 'approval_policy="never"'` does: leave the flag out there. The approval mode then comes from Codex's configuration, and step 4 reads the effective one from the run's header. Measured 2026-09-27 (gakumas-supportcards): the form with the prompt inline was refused three times with "names git in a form too complex to verify", the stdin form ran to a verdict twice.
 
 The run saves Codex's whole log to `"$snapshot/review.txt"`; step 4 reads the run's sandbox mode from its header. `--output-schema` hands Codex `review-schema.json`, beside this file, as the shape of its final answer: `earlier` (each previous-round finding's status), `findings` (`id`, `severity`, `title`, `evidence`, `fix`) and `verdict`. `-o` (`--output-last-message`) writes that answer alone to `"$snapshot/last.txt"`; step 4b reads the verdict and findings from that file, where no command output can imitate them. Codex's reasoning, and the prose around its findings, stay in the log.
