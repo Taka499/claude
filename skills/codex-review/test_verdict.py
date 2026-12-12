@@ -415,6 +415,34 @@ class VerdictRecord(unittest.TestCase):
         self.rewrite([dict(legacy, expected_earlier=None)])
         self.assert_check(0)
 
+    def test_a_reopened_finding_is_owed_again(self):
+        """Security review, round 4: NOT FIXED on a P3 or a rejected finding carries it, though it was not owed."""
+        self.record(message("CHANGES REQUESTED", [finding(1, "P1"), finding(2, "P3")]))
+        self.answer("F1", "--rejected", "intended")
+        self.record(message("CHANGES REQUESTED", earlier=[{"id": "F1", "status": "NOT FIXED"},
+                                                          {"id": "F2", "status": "NOT FIXED"}]))
+        self.record(LGTM)
+        self.assert_check(1, "leaves out ['F1', 'F2']")
+
+    def test_a_dirty_or_unheld_round_settles_nothing(self):
+        """Security review, round 4: FIXED from a round that does not count does not clear what is owed."""
+        for how in ({"dirty": True}, {"held": "no"}):
+            with self.subTest(**{k: str(v) for k, v in how.items()}):
+                self.setUp()
+                self.record(message("CHANGES REQUESTED", [finding(1, "P1")]))
+                self.record(message("LGTM", earlier=[{"id": "F1", "status": "FIXED"}]), **how)
+                self.record(LGTM)
+                self.assert_check(1, "leaves out ['F1']")
+                self.tearDown()
+
+    def test_a_rejection_clears_only_its_own_kind(self):
+        """Security review, round 4: in an inconclusive round, rejecting a new F2 must not clear a carried F2."""
+        self.record(message("CHANGES REQUESTED", [finding(1, "P3"), finding(2, "P1")]))
+        self.record(message("CHANGES REQUESTED", [finding(2, "P1")], [{"id": "F2", "status": "NOT FIXED"}]))
+        self.answer("F2", "--rejected", "the new one is not real")
+        self.record(LGTM)
+        self.assert_check(1, "leaves out ['F2']")
+
     def test_owed_says_what_the_next_prompt_lists(self):
         self.record(message("CHANGES REQUESTED", [finding(1, "P1"), finding(2, "P3"), finding(3, "P2")]))
         self.answer("F3", "--rejected", "intended")

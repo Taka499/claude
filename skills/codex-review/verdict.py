@@ -227,21 +227,29 @@ def owed_after(repo: str, directory: str, records: list[dict], before: dict) -> 
     """What the round after `before` owes, and the first number it may give a new finding.
 
     Owed: the blocking items a later round must give a status to. From `before`: what it owed itself and did not
-    mark FIXED or FIXED DIFFERENTLY (all of it, if `before` is inconclusive, since such a round settled nothing),
-    and its own findings marked P1 or P2; less any of those the session rejected with a reason in `before`. Fixes
+    mark FIXED or FIXED DIFFERENTLY (all of it, if `before` was inconclusive, dirty or not shown to hold, since such
+    a round settles nothing), any earlier item it marked NOT FIXED, and its own findings marked P1 or P2; less any
+    the session rejected with a reason in `before`, each rejection clearing only its own kind. Fixes
     stay owed until a later round marks them FIXED, which is its check of the fix. Numbers run on across rounds, so
     a carried F1 is never confused with a new one."""
     owed_before = before.get("expected_earlier") or []
     first_before = number_of(before)
     result = parse(kept_message(directory, before), owed_before, first_before)
-    if result["verdict"] == "INCONCLUSIVE":
-        owed = set(owed_before)
+    answers = [r for r in records if r["kind"] == "answer" and r.get("verdict") == before.get("id") and "rejected" in r]
+    rejected_earlier = {str(r.get("finding", "")).removeprefix("Earlier-") for r in answers
+                        if str(r.get("finding", "")).startswith("Earlier-")}
+    rejected_new = {r.get("finding") for r in answers if not str(r.get("finding", "")).startswith("Earlier-")}
+    # Carried items: a round settles one only by marking it FIXED, and only if it was conclusive, reviewed a clean
+    # commit and held its sandbox. Any earlier item it marks NOT FIXED is owed again, owed before or not.
+    settles = result["verdict"] != "INCONCLUSIVE" and before.get("clean") is True and before.get("held") is True
+    carried = {name for name, state in result["earlier"].items() if state == "NOT FIXED"}
+    if settles:
+        carried |= {name for name in owed_before if result["earlier"].get(name) == "NOT FIXED"}
     else:
-        owed = {name for name in owed_before if result["earlier"].get(name) == "NOT FIXED"}
-    owed |= {name for name, severity in result["findings"].items() if severity in BLOCKING}
-    rejected = {str(r.get("finding", "")).removeprefix("Earlier-") for r in records
-                if r["kind"] == "answer" and r.get("verdict") == before.get("id") and "rejected" in r}
-    owed -= rejected
+        carried |= set(owed_before)
+    # Rejections clear only their own kind: Earlier-F3 a carried item, F3 a new finding of that round.
+    owed = (carried - rejected_earlier) | ({name for name, severity in result["findings"].items()
+                                           if severity in BLOCKING} - rejected_new)
     used = [int(name[1:]) for name in (*owed_before, *result["findings"], *result["earlier"])]
     return sorted(owed, key=lambda n: int(n[1:])), max([first_before, *(n + 1 for n in used)])
 
