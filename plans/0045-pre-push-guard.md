@@ -23,7 +23,7 @@ Scope: the user's own repositories, read as the `reference-transaction` hook rea
 
 - `git-hooks/pre-push`: the hook.
 - `git-hooks/install-global.sh`: installs it as `~/.config/git/protect-push`, defined in `~/.gitconfig` with the event `pre-push`; `--check` also confirms its copy and event, and probes it by pushing a scratch feature branch to `develop` on a scratch bare remote.
-- `git-hooks/test_protection.py`: `PushGuard` (16 cases: allowed and refused forms, owner scope) and two installer checks.
+- `git-hooks/test_protection.py`: `PushGuard` (15 cases: allowed and refused forms, owner scope) and two installer checks.
 - `CLAUDE.md` § Git Operations: a third guard, two lines. `README.md` § Layout, `git-hooks/`.
 
 ## What it does not stop
