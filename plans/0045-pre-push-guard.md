@@ -11,29 +11,39 @@ Plan 0043 lets an approved task push its feature branch without asking, and repl
 For each ref a push would update, where the remote ref is `refs/heads/main`, `master` or `develop` (compared case-insensitively):
 
 - a deletion is refused;
-- the local ref must be `refs/heads/<the same name>`; `HEAD` counts as the branch it points at. A feature branch, a tag or a commit named by hash is refused;
-- if the remote already holds the branch, its tip must be in the local repository (else: fetch first) and an ancestor of what is pushed. A force push or `+refspec` that rewinds or rewrites is refused;
+- the local ref must be `refs/heads/<the same name>`; `HEAD` counts as the branch it points at (git reports `@` as `HEAD`). A feature branch, a tag or a commit named by hash is refused;
+- if the remote already holds the branch, its tip must be in the local repository (else: fetch first) and an ancestor of what is pushed; the old tip must stay on the first-parent line, and every new first-parent commit must be a merge, the rule the `reference-transaction` hook applies locally. Checked here rather than trusted to that hook, which a git that ignores config-defined hooks (Apple's 2.50) or the bypass skips;
 - creating the branch on the remote from the same local branch passes.
 
-Why the same local branch is enough: the `reference-transaction` hook keeps local `main`, `master` and `develop` merge-only, so what they hold went in by merge. The two hooks together make the remote merge-only too, on this machine.
+Also refused: any push to a remote configured as a mirror (`remote.<name>.mirror`), because a mirror deletes remote branches missing locally and git leaves those deletions out of the hook's input; and a line from git the hook cannot read. Lines are read from the right, since the local ref is the source as spelled and may hold spaces (`feat^{/work on}:develop`).
 
-Scope: the user's own repositories, read as the `reference-transaction` hook reads them (a remote URL on `github.com` with the owner `Taka499` or `tia-tools`), plus a repository whose remotes are all local paths, which the installer's probe and the tests use. Replacement objects, graft files and the commit-graph cache are switched off for the ancestry check, as in the other hook.
+Scope: the user's own repositories, read as the `reference-transaction` hook reads them (a URL on `github.com` with the owner `Taka499` or `tia-tools`), with the push's destination URL counted beside the remotes. A repository whose remotes and destination are all local paths (including a bare relative path such as `remote.git`) counts as the user's too; the installer's probe and the tests use one. Replacement objects, graft files and the commit-graph cache are switched off for the ancestry checks, as in the other hook.
 
 ## Changes
 
 - `git-hooks/pre-push`: the hook.
-- `git-hooks/install-global.sh`: installs it as `~/.config/git/protect-push`, defined in `~/.gitconfig` with the event `pre-push`; `--check` also confirms its copy and event, and probes it by pushing a scratch feature branch to `develop` on a scratch bare remote.
-- `git-hooks/test_protection.py`: `PushGuard` (15 cases: allowed and refused forms, owner scope) and two installer checks.
-- `CLAUDE.md` § Git Operations: a third guard, two lines. `README.md` § Layout, `git-hooks/`.
+- `git-hooks/install-global.sh`: installs it as `~/.config/git/protect-push`, defined in `~/.gitconfig` with the event `pre-push`; `--check` also confirms its copy and event, and probes it: a seed push of `develop` to a scratch bare remote (push signing off, its error printed if it fails), a feature commit that must exist, then `feature:develop` refused with this hook's own message.
+- `git-hooks/test_protection.py`: `PushGuard` (25 cases) and one more installer test.
+- `CLAUDE.md` § Git Operations: a third guard. `README.md` § Layout, `git-hooks/`.
 
 ## What it does not stop
 
-- `git push --no-verify` skips pre-push hooks, config-defined ones included. Proposed to the user: deny rules `Bash(git push --no-verify*)` and `Bash(git push * --no-verify*)` in `~/.claude/settings.json` (untracked, ADR 0002; a permission change is on the user's list in plan 0044 D2).
-- The user's bypass, `git -c core.hooksPath=/dev/null`, already behind the `Bash(git -c *)` ask rule.
-- A push from another machine, or from GitHub's web interface; the GitHub ruleset covers deletion and force pushes on public repositories only.
+- `git push --no-verify`, which skips pre-push hooks, config-defined ones included. Proposed to the user: deny rules `Bash(git push --no-verify*)` and `Bash(git push * --no-verify*)` in `~/.claude/settings.json` (untracked, ADR 0002; a permission change needs the user's go under plan 0044 D2).
+- `git push --mirror` on the command line: the hook cannot see the flag or the deletions. Plan 0043's deny rules name it; the GitHub ruleset blocks deletion on public repositories.
+- A `hook.protect-push.*` setting given for one command (`hook.protect-push.enabled=false`), behind the `Bash(git -c *)` ask rule. Codex reported that `core.hooksPath=/dev/null` does not skip a config-defined pre-push hook on git 2.56.1; not re-measured here.
+- A symbolic ref on the receiving side (`refs/heads/alias` → `develop`): the hook sees only the name pushed to. GitHub does not let a push create one.
+- An SSH host alias standing for `github.com`, which neither hook recognises as the user's.
+- A push from another machine, or GitHub's web interface.
+
+## Review
+
+`/codex-review` round 1 (2026-12-12): CHANGES REQUESTED. The `security-guidance` plugin's review of the first commit, the same day, raised three.
+
+- **Accepted and fixed:** the right-to-left read and refusing unreadable lines (plugin); the destination in the owner scope (plugin and Codex); the merge check at push time instead of trusting local `develop` (plugin); zero object names of any width, for SHA-256 repositories; bare relative paths as local; a mirror remote refused; the installer probe's seed push with signing off and its error kept, its feature commit checked, and its refusal matched on this hook's exact message; tests for `remote.<name>.push`, `@`, the fetch-first reason, the old tip as a second parent; docs naming what gets past the hook.
+- **Answered, not changed:** `--mirror` on the command line and receiver-side symbolic refs cannot be seen from a pre-push hook (listed above); `git remote -v` printing only some URLs is the reading the `reference-transaction` hook already uses, kept the same for both; `--check` cannot rule out another program printing this hook's exact message, as with the existing hook, whose copy and command it does check.
 
 ## Verification
 
-- `python3 -m unittest discover -s git-hooks`: 65 tests pass.
-- Each guard shown to matter by breaking it: the hook disabled (10 PushGuard tests red), the same-branch check removed (6), the ancestry check removed (2), the deletion check removed (1, by its message), the owner scope removed (1), `HEAD` not resolved (1); in the installer, the push copy left unchecked (1) and the push hook left uninstalled (5).
+- `python3 -m unittest discover -s git-hooks`: 75 tests pass.
+- Each guard shown to matter by breaking it and watching its test fail: the hook disabled, the same-branch check, the ancestry check, the first-parent check, the merge-only check, the deletion check (by its message), `HEAD` resolution, the right-to-left read, the unreadable-line refusal, the destination in scope, the owner scope, bare relative paths, the mirror refusal, 64-zero object names; in the installer, the push copy unchecked and the push hook uninstalled.
 - After merge, the user runs `git-hooks/install-global.sh` outside any sandbox; it prints `protect-branches and protect-push: active`.
