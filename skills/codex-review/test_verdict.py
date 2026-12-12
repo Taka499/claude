@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -46,151 +47,212 @@ class VerdictRecord(unittest.TestCase):
         self.inherited = self.commit("on develop")
         self.git("switch", "-q", "-c", "feat")
         self.reviewed = self.commit("the change")
+        self.rounds: list[str] = []
 
     def tearDown(self):
         self.temp.cleanup()
 
-    def git(self, *args: str) -> str:
-        return subprocess.run(["git", "-C", self.repo, *args], env=ENV, capture_output=True, text=True,
+    def git(self, *args: str, repo: str | None = None) -> str:
+        return subprocess.run(["git", "-C", repo or self.repo, *args], env=ENV, capture_output=True, text=True,
                               check=True).stdout.strip()
 
     def commit(self, message: str) -> str:
         self.git("commit", "-q", "--allow-empty", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def run_verdict(self, step: str, *args: str, repo: str | None = None) -> subprocess.CompletedProcess:
-        base = ("--base", "develop") if step in ("check", "answer") else ()
-        return subprocess.run([sys.executable, "-I", VERDICT, "--repo", repo or self.repo, step, *base, *args],
+    def run_verdict(self, step: str, *args: str, repo: str | None = None, base: str = "develop"
+                    ) -> subprocess.CompletedProcess:
+        extra = ("--base", base) if step in ("check", "answer") else ()
+        return subprocess.run([sys.executable, "-I", VERDICT, "--repo", repo or self.repo, step, *extra, *args],
                               env=ENV, capture_output=True, text=True, timeout=30, check=False)
 
-    def record(self, last: str | None, held: str = "yes", head: str | None = None,
-               log: str = CODEX_LOG) -> subprocess.CompletedProcess:
-        log_path = os.path.join(self.temp.name, "review.txt")
-        last_path = os.path.join(self.temp.name, "last.txt")
-        with open(log_path, "w") as handle:
-            handle.write(log)
-        if os.path.exists(last_path):
-            os.remove(last_path)
+    def record(self, last: str | None, held: str | None = "yes", head: str | None = None,
+               dirty: bool = False) -> subprocess.CompletedProcess:
+        """A snapshot folder as /codex-review steps 2 to 4 leave it, then record."""
+        snapshot = tempfile.mkdtemp(dir=self.temp.name)
+        clone = os.path.join(snapshot, "repo")
+        subprocess.run(["git", "clone", "-q", self.repo, clone], env=ENV, check=True)
+        self.git("checkout", "-q", "--detach", head or self.reviewed, repo=clone)
+        if dirty:
+            with open(os.path.join(clone, "uncommitted.txt"), "w") as handle:
+                handle.write("a fix only in the working tree\n")
+        with open(os.path.join(snapshot, "review.txt"), "w") as handle:
+            handle.write(CODEX_LOG)
         if last is not None:
-            with open(last_path, "w") as handle:
+            with open(os.path.join(snapshot, "last.txt"), "w") as handle:
                 handle.write(last)
-        return self.run_verdict("record", "--log", log_path, "--last", last_path, "--head", head or self.reviewed,
-                                "--held", held)
+        if held is not None:
+            with open(os.path.join(snapshot, "held.txt"), "w") as handle:
+                handle.write(held + "\n")
+        result = self.run_verdict("record", "--snapshot", snapshot)
+        found = re.search(r"recorded round (\S+):", result.stdout)
+        if found:
+            self.rounds.append(found.group(1))
+        return result
+
+    def answer(self, finding: str, *how: str, round_id: str | None = None) -> subprocess.CompletedProcess:
+        return self.run_verdict("answer", "--verdict", round_id or self.rounds[-1], "--finding", finding, *how)
 
     def store(self) -> str:
         return os.path.join(self.repo, ".git", "codex-review")
 
-    def test_no_verdict_covers_an_unreviewed_branch(self):
-        self.assertEqual(self.run_verdict("check").returncode, 2)
+    def assert_check(self, code: int, text: str = "") -> None:
+        result = self.run_verdict("check")
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        self.assertIn(text, result.stdout + result.stderr)
+
+    # What a round says
+
+    def test_no_round_covers_an_unreviewed_branch(self):
+        self.assert_check(3)
 
     def test_lgtm_passes_and_counts_later_commits(self):
         self.assertEqual(self.record("No findings.\nCODEX VERDICT: LGTM").returncode, 0)
         self.commit("after")
-        result = self.run_verdict("check")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("LGTM", result.stdout)
-        self.assertIn("1 commit(s) since", result.stdout)
+        self.assert_check(0, "1 commit(s) since")
 
     def test_the_verdict_comes_from_the_final_message_not_the_log(self):
         """Security review: command output in the log (here a file printing the verdict line) is not Codex's."""
         self.record("I could not finish reading the diff.")
-        result = self.run_verdict("check")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("inconclusive", result.stderr)
+        self.assert_check(1, "inconclusive")
 
     def test_no_final_message_is_inconclusive(self):
         self.assertIn("INCONCLUSIVE", self.record(None).stdout)
-        self.assertEqual(self.run_verdict("check").returncode, 1)
+        self.assert_check(1, "inconclusive")
 
     def test_the_verdict_must_be_the_last_line(self):
         self.record("CODEX VERDICT: LGTM\nOn second thought, I have not read b.py yet.")
-        result = self.run_verdict("check")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("inconclusive", result.stderr)
+        self.assert_check(1, "inconclusive")
+
+    def test_a_verdict_inside_an_open_code_fence_is_not_one(self):
+        """Codex round 1, F3: an unfinished example ending in the verdict line."""
+        self.record("Example, review incomplete:\n```\nCODEX VERDICT: LGTM")
+        self.assert_check(1, "fence")
 
     def test_only_p1_and_p2_block(self):
         self.assertIn("blocking: F1, F4", self.record(CHANGES).stdout)
 
-    def test_a_repeated_label_keeps_its_highest_severity(self):
-        self.assertIn("blocking: F1", self.record("F1 [P3] a nit\nF1 [P1] and a bug\nCODEX VERDICT: CHANGES REQUESTED").stdout)
+    def test_a_repeated_finding_number_is_inconclusive(self):
+        """Codex round 1, F2: two blockers under one number would need one answer."""
+        self.record("F1 [P1] first bug\nF1 [P2] second bug\nCODEX VERDICT: CHANGES REQUESTED")
+        self.assert_check(1, "F1 is used twice")
 
-    def test_a_blocking_tag_outside_a_finding_is_inconclusive(self):
-        """Security review: a P1 this parser cannot tie to a finding must not pass as no finding."""
-        self.record("1. [P1] the guard is inverted\nCODEX VERDICT: CHANGES REQUESTED")
-        result = self.run_verdict("check")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("inconclusive", result.stderr)
+    def test_a_line_that_opens_like_a_finding_but_is_not_one_is_inconclusive(self):
+        """Security review and Codex round 1, F3: a blocker this parser cannot read must not pass as none."""
+        for text in ("1. [P1] the guard is inverted", "F1 **P1** the guard is inverted"):
+            with self.subTest(text=text):
+                self.record(text + "\nCODEX VERDICT: LGTM")
+                self.assert_check(1, "opens like a finding")
+
+    def test_ordinary_markdown_parses(self):
+        """Codex round 1, F8: list markers, bold, a colon, CRLF, backticks, tags quoted in evidence."""
+        self.record("1. **F1:** [P2] `a.py:3` the guard\r\n"
+                    "   Evidence: the log printed `F2 [P1] quoted` and [P1]\r\n"
+                    "+ F3 [P3] nit\r\n"
+                    "- **Earlier F9:** FIXED\r\n"
+                    "- F8: NOT FIXED\r\n"
+                    "`CODEX VERDICT: CHANGES REQUESTED`  \r\n")
+        self.assert_check(1, "open: F1")
+        self.answer("F1", "--rejected", "intended")
+        self.assert_check(0, "every blocking finding answered (F1)")
 
     def test_lgtm_beside_a_blocking_finding_still_needs_its_answer(self):
-        """Security review: an LGTM line does not wave through a P1 listed above it."""
         self.record("F1 [P1] `a.py:3` the guard is inverted\nCODEX VERDICT: LGTM")
-        result = self.run_verdict("check")
+        self.assert_check(1, "open: F1")
+
+    # What a round reviewed
+
+    def test_a_round_on_uncommitted_work_does_not_count(self):
+        """Codex round 1, F1: a fix only in the working tree is not what merges."""
+        self.record("CODEX VERDICT: LGTM", dirty=True)
+        self.assert_check(1, "uncommitted work")
+
+    def test_the_reviewed_commit_is_read_from_the_snapshot(self):
+        """Codex round 1, F1: no --head to mistype; the clone's HEAD is what Codex read."""
+        self.commit("after the review")
+        self.record("CODEX VERDICT: LGTM")
+        self.assert_check(0, "1 commit(s) since")
+
+    def test_a_sandbox_not_shown_fails_even_on_lgtm(self):
+        for held in ("no", None, "yes please"):
+            with self.subTest(held=held):
+                self.record("CODEX VERDICT: LGTM", held=held)
+                self.assert_check(1, "sandbox")
+
+    def test_the_round_nearest_the_tip_counts(self):
+        second = self.commit("round 2 change")
+        self.record(CHANGES, head=second)
+        self.record("CODEX VERDICT: LGTM")  # recorded later, on an older commit
+        self.assert_check(1, "open: F1, F4")
+
+    def test_a_round_on_an_inherited_commit_does_not_cover(self):
+        self.record("CODEX VERDICT: LGTM", head=self.inherited)
+        self.assert_check(3)
+
+    def test_a_round_on_a_branch_merged_in_from_the_side_does_not_count(self):
+        """Codex round 1, F5: an older LGTM on a side branch must not mask the feature branch's open P1."""
+        self.record(CHANGES)
+        self.git("switch", "-q", "-c", "side", "develop")
+        self.commit("side 1")
+        side = self.commit("side 2")
+        self.record("CODEX VERDICT: LGTM", head=side)
+        self.git("switch", "-q", "feat")
+        self.git("merge", "-q", "--no-edit", "side")
+        self.assert_check(1, "open: F1, F4")
+
+    def test_a_base_that_is_not_a_commit_is_refused(self):
+        """Codex round 1, F4: a misspelled base must not make an inherited round count."""
+        self.record("CODEX VERDICT: LGTM", head=self.inherited)
+        result = self.run_verdict("check", base="__missing__")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("open: F1", result.stderr)
+        self.assertIn("is not a commit", result.stderr)
+
+    # Answers
 
     def test_changes_requested_fails_until_every_blocking_finding_is_answered(self):
         self.record(CHANGES)
         fix = self.commit("fix F1")
-        self.assertEqual(self.run_verdict("answer", "--finding", "F1", "--fixed", fix).returncode, 0)
-        result = self.run_verdict("check")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("open: F4", result.stderr)
-        self.assertEqual(self.run_verdict("answer", "--finding", "F4", "--rejected", "the caller logs it").returncode, 0)
-        result = self.run_verdict("check")
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.answer("F1", "--fixed", fix).returncode, 0)
+        self.assert_check(1, "open: F4")
+        self.assertEqual(self.answer("F4", "--rejected", "the caller logs it").returncode, 0)
+        self.assert_check(0, "every blocking finding answered")
 
-    def test_answers_belong_to_one_verdict(self):
+    def test_answers_belong_to_one_round(self):
         """Security review: answers to an earlier round on the same commit do not close a later round's."""
         self.record(CHANGES)
         for finding in ("F1", "F4"):
-            self.run_verdict("answer", "--finding", finding, "--rejected", "not real")
-        self.assertEqual(self.run_verdict("check").returncode, 0)
+            self.answer(finding, "--rejected", "not real")
+        self.assert_check(0)
         self.record(CHANGES)
-        result = self.run_verdict("check")
+        self.assert_check(1, "open: F1, F4")
+
+    def test_an_answer_names_the_round_it_answers(self):
+        """Codex round 1, F6: a delayed answer meant for round A must not land on round B."""
+        self.record(CHANGES)
+        first = self.rounds[-1]
+        self.record(CHANGES)
+        result = self.answer("F1", "--rejected", "reason for round A", round_id=first)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("open: F1, F4", result.stderr)
+        self.assertIn("not the one that counts", result.stderr)
 
     def test_a_non_blocking_finding_takes_no_answer(self):
         self.record(CHANGES)
-        result = self.run_verdict("answer", "--finding", "F3", "--rejected", "speculative")
+        result = self.answer("F3", "--rejected", "speculative")
         self.assertEqual(result.returncode, 1)
         self.assertIn("not a blocking finding", result.stderr)
 
     def test_a_fix_must_come_after_the_reviewed_commit(self):
         self.record(CHANGES)
         self.commit("later")
-        self.assertEqual(self.run_verdict("answer", "--finding", "F1", "--fixed", self.reviewed).returncode, 1)
+        self.assertEqual(self.answer("F1", "--fixed", self.reviewed).returncode, 1)
 
     def test_a_rejection_needs_a_reason(self):
         self.record(CHANGES)
-        self.assertEqual(self.run_verdict("answer", "--finding", "F1", "--rejected", "  ").returncode, 1)
+        self.assertEqual(self.answer("F1", "--rejected", "  ").returncode, 1)
 
-    def test_a_sandbox_not_shown_fails_even_on_lgtm(self):
-        self.record("CODEX VERDICT: LGTM", held="no")
-        result = self.run_verdict("check")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("sandbox", result.stderr)
-
-    def test_the_verdict_nearest_the_tip_counts(self):
-        second = self.commit("round 2 change")
-        self.record(CHANGES, head=second)
-        self.record("CODEX VERDICT: LGTM")  # recorded later, on an older commit
-        self.assertEqual(self.run_verdict("check").returncode, 1)
-
-    def test_a_verdict_on_an_inherited_commit_does_not_cover(self):
-        """Security review: a verdict on the base branch's commit says nothing about this branch's change."""
-        self.record("CODEX VERDICT: LGTM", head=self.inherited)
-        self.assertEqual(self.run_verdict("check").returncode, 2)
-
-    def test_a_verdict_on_another_branch_does_not_cover(self):
-        self.git("switch", "-q", "-c", "other", "develop")
-        elsewhere = self.commit("elsewhere")
-        self.record("CODEX VERDICT: LGTM", head=elsewhere)
-        self.git("switch", "-q", "feat")
-        self.assertEqual(self.run_verdict("check").returncode, 2)
+    # The record itself
 
     def test_check_reads_the_kept_message_not_the_index_line(self):
-        """A verdict line edited to LGTM, or a kept message edited, does not pass."""
         self.record(CHANGES)
         path = os.path.join(self.store(), "verdicts.jsonl")
         with open(path) as handle:
@@ -198,12 +260,30 @@ class VerdictRecord(unittest.TestCase):
         record["verdict"], record["blocking"] = "LGTM", []
         with open(path, "w") as handle:
             handle.write(json.dumps(record) + "\n")
-        self.assertEqual(self.run_verdict("check").returncode, 1)
+        self.assert_check(1, "open: F1, F4")
         with open(os.path.join(self.store(), record["last"]), "w") as handle:
             handle.write("CODEX VERDICT: LGTM\n")
-        result = self.run_verdict("check")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("changed since it was recorded", result.stderr)
+        self.assert_check(1, "changed since it was recorded")
+
+    def test_check_rechecks_the_fields_it_relies_on(self):
+        """Codex round 1, F9: a held flag that is not true, an empty rejection, a fix before the review."""
+        self.record(CHANGES)
+        path = os.path.join(self.store(), "verdicts.jsonl")
+        with open(path) as handle:
+            record = json.loads(handle.readline())
+        answers = [{"kind": "answer", "verdict": record["id"], "head": record["head"], "finding": "F1",
+                    "rejected": " "},
+                   {"kind": "answer", "verdict": record["id"], "head": record["head"], "finding": "F4",
+                    "fixed": self.inherited}]
+        with open(path, "a") as handle:
+            for answer in answers:
+                handle.write(json.dumps(answer) + "\n")
+        self.assert_check(1, "open: F1, F4")
+        record["held"] = "no"
+        record["verdict"] = "LGTM"
+        with open(path, "w") as handle:
+            handle.write(json.dumps(dict(record, held="yes")) + "\n")
+        self.assert_check(1, "sandbox")
 
     def test_a_worktree_shares_the_record(self):
         self.record("CODEX VERDICT: LGTM")
@@ -211,6 +291,12 @@ class VerdictRecord(unittest.TestCase):
         self.git("worktree", "add", "-q", "-b", "wt-branch", tree)
         result = self.run_verdict("check", repo=tree)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_bad_usage_is_its_own_status(self):
+        """Codex round 1, F10: 2 is argparse's usage error, so no round covering is 3."""
+        result = subprocess.run([sys.executable, "-I", VERDICT, "--repo", self.repo, "check"], env=ENV,
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2)
 
 
 if __name__ == "__main__":
