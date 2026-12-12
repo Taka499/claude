@@ -95,6 +95,14 @@ def store(repo: str) -> str:
     return os.path.join(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), "codex-review")
 
 
+def unique_keys(pairs: list[tuple[str, object]]) -> dict:
+    """json.loads keeps the last of a repeated key; a reader that kept the first would see another message."""
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f"a repeated key: {sorted(k for k in set(keys) if keys.count(k) > 1)}")
+    return dict(pairs)
+
+
 def parse(last: str) -> dict:
     """The verdict and findings of a round, from its final message: JSON in the shape of review-schema.json, which
     `codex exec --output-schema` asks Codex for. Checked again here, field by field, since the schema is a request
@@ -103,7 +111,7 @@ def parse(last: str) -> dict:
     findings: dict[str, str] = {}
     statuses: dict[str, str] = {}
     try:
-        data = json.loads(last)
+        data = json.loads(last, object_pairs_hook=unique_keys)
     except ValueError:
         data = None
     if not isinstance(data, dict):

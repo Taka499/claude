@@ -159,6 +159,12 @@ class VerdictRecord(unittest.TestCase):
             "an unknown status": message("LGTM", earlier=[{"id": "F1", "status": "MAYBE"}]),
             "a non-string field": message("LGTM", [dict(finding(1, "P3"), title=["t"])]),
             "a list, not an object": json.dumps([LGTM]),
+            "a repeated top-level key": '{"earlier": [], "findings": [%s], "findings": [], "verdict": "LGTM"}'
+                                        % json.dumps(finding(1, "P1")),
+            "a repeated key in a finding": '{"earlier": [], "findings": [{"id": "F1", "severity": "P1", "title": "t",'
+                                           ' "evidence": "e", "fix": "f", "severity": "P3"}], "verdict": "LGTM"}',
+            "a repeated key in a status": '{"earlier": [{"id": "F1", "status": "NOT FIXED", "status": "FIXED"}],'
+                                          ' "findings": [], "verdict": "LGTM"}',
         }
         for name, text in cases.items():
             with self.subTest(name):
