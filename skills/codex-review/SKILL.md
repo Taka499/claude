@@ -108,9 +108,11 @@ touch "$snapshot/started" || exit 1
 
 ### 3. Run Codex
 
-```bash
-cd "$snapshot/repo" && codex exec --sandbox read-only -c 'approval_policy="never"' --output-schema ~/.claude/skills/codex-review/review-schema.json -o "$snapshot/last.txt" "Review ONLY the change described below in this repository (<the full path of "$snapshot/repo">).
-Run \`git diff <paths>\` to see it and read surrounding files for context. Do NOT modify anything, and do not commit.
+Write the prompt to `"$snapshot/prompt.txt"` with the Write tool, from this template:
+
+```text
+Review ONLY the change described below in this repository (<the full path of "$snapshot/repo">).
+Run `git diff origin/<base>...HEAD` to see it and read surrounding files for context. Do NOT modify anything, and do not commit.
 
 INTENT: <what this change is for, and what must stay true after it>
 
@@ -123,22 +125,26 @@ Number them F1, F2, ... and give each a severity: P1 (must fix), P2 (should fix 
 For each, evidence: a command you ran and what it printed, a chain of file:line references that proves it,
 or a rule quoted from the repository; and fix: the smallest change that resolves it. A finding you cannot
 back with evidence has severity UNVERIFIED, and does not block.
-<round 2 and later: Earlier findings: <F1 … from the last round>. Give each its status under earlier:
-FIXED, NOT FIXED or FIXED DIFFERENTLY. One you see as still open is NOT FIXED, and then blocks this round too.>
+<round 2 and later: Earlier findings: <every finding of the last round, by number, with its title>. Give each its
+status under earlier: FIXED, NOT FIXED or FIXED DIFFERENTLY. One you see as still open is NOT FIXED, and then
+blocks this round too.>
 Your final answer is JSON in the schema you were given.
-Set verdict to CHANGES REQUESTED only for an evidenced P1 or P2, and to LGTM otherwise." < /dev/null > "$snapshot/review.txt" 2>&1
+Set verdict to CHANGES REQUESTED only for an evidenced P1 or P2, and to LGTM otherwise.
 ```
 
-Either form saves Codex's whole log to `"$snapshot/review.txt"`; step 4 reads the run's sandbox mode from its header. `--output-schema` hands Codex `review-schema.json`, beside this file, as the shape of its final answer: `earlier` (each previous-round finding's status), `findings` (`id`, `severity`, `title`, `evidence`, `fix`) and `verdict`. `-o` (`--output-last-message`) writes that answer alone to `"$snapshot/last.txt"`; step 4b reads the verdict and findings from that file, where no command output can imitate them. Codex's reasoning, and the prose around its findings, stay in the log.
-
-**In a worktree-isolated session (EnterWorktree), feed the prompt through a file on stdin.** The harness there refuses any shell command whose quoted text mentions `git` — and this prompt does, in `git diff` — and the `-c 'approval_policy="never"'` flag trips the same check. Write the prompt to `"$snapshot/prompt.txt"` with the Write tool and run
+Then, once the Write has reported success, run Codex on it:
 
 ```bash
 [ -n "$snapshot" ] && grep -qF "$snapshot/repo" "$snapshot/prompt.txt" || { echo "the prompt does not name this snapshot"; exit 1; }
-cd "$snapshot/repo" && codex exec --sandbox read-only --output-schema ~/.claude/skills/codex-review/review-schema.json -o "$snapshot/last.txt" - < "$snapshot/prompt.txt" > "$snapshot/review.txt" 2>&1
+cd "$snapshot/repo" && codex exec --sandbox read-only -c 'approval_policy="never"' --output-schema ~/.claude/skills/codex-review/review-schema.json -o "$snapshot/last.txt" - < "$snapshot/prompt.txt" > "$snapshot/review.txt" 2>&1
 ```
 
-`-` makes `codex exec` read the prompt from stdin, so the `< /dev/null` rule above is satisfied by the file itself; the approval mode then comes from Codex's configuration, and step 4 reads the effective one from the run's header. Measured 2026-09-27 (gakumas-supportcards): the inline form was refused three times with "names git in a form too complex to verify", the stdin form ran to a verdict twice.
+- **The prompt goes through a file, always.** Put in a shell argument, any double quote or `$(…)` in the intent or the findings would split it or run as a command (Codex round 3 of plan 0046). `-` makes `codex exec` read the prompt from stdin, which also meets the `< /dev/null` rule above.
+- **A merge-gating review diffs the whole branch against the merge target** (`origin/<base>...HEAD`). Step 4b records that base, and `check` refuses a round whose base the merge target does not contain. A review scoped to some paths is not one to record.
+- **Round 2 and later name every finding of the last round,** because `verdict.py` requires `earlier` to give exactly those numbers a status.
+- **In a worktree-isolated session (EnterWorktree),** the harness refuses a command whose quoted text trips its git check, and `-c 'approval_policy="never"'` does: leave the flag out there. The approval mode then comes from Codex's configuration, and step 4 reads the effective one from the run's header. Measured 2026-09-27 (gakumas-supportcards): the form with the prompt inline was refused three times with "names git in a form too complex to verify", the stdin form ran to a verdict twice.
+
+The run saves Codex's whole log to `"$snapshot/review.txt"`; step 4 reads the run's sandbox mode from its header. `--output-schema` hands Codex `review-schema.json`, beside this file, as the shape of its final answer: `earlier` (each previous-round finding's status), `findings` (`id`, `severity`, `title`, `evidence`, `fix`) and `verdict`. `-o` (`--output-last-message`) writes that answer alone to `"$snapshot/last.txt"`; step 4b reads the verdict and findings from that file, where no command output can imitate them. Codex's reasoning, and the prose around its findings, stay in the log.
 
 **Keep the prompt and the output inside this review's snapshot, never at a fixed path in `$TMPDIR`.** Every session on the machine shares `$TMPDIR`, so a fixed name such as `$TMPDIR/codex-prompt.txt` can hold another session's prompt, for another project. The Write tool refuses to overwrite a file it has not read this session. If the Codex command then runs anyway, it reviews that other prompt, in that other snapshot, and sends that project's diff to OpenAI. The `grep` above stops it: a prompt that does not name this snapshot's `repo` path in full, as the template above does, is not this review's. Each Bash call is a fresh shell, so `$snapshot` is empty unless this command sets it again to the path step 2 created; the `[ -n "$snapshot" ]` refuses then, rather than relying on `/prompt.txt` not existing. A fresh `mktemp -d` per review gives each prompt a folder no one else writes. Start Codex only once the Write has reported success, never in the same turn as the Write: a command issued alongside it runs before you can see whether the Write failed. Measured 2026-10-29 (gmks-hif-final-stats): the session started Codex in the same turn as a Write that was refused, so a stale prompt from another session ran for a second, ran one `git diff` in that session's snapshot of a different project, and sent the diff out, before it was stopped.
 
@@ -226,12 +232,12 @@ With an entry not explained, write `echo no > "$snapshot/held.txt"` instead. No 
 Keep the round where a merge can check it, once Codex has exited:
 
 ```bash
-python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record --snapshot "$snapshot"
+python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record --snapshot "$snapshot" --base origin/<base>
 ```
 
-It reads everything from the snapshot folder, so nothing is typed by hand: the reviewed commit from the clone's `HEAD`, whether the clone held uncommitted work, step 4's result from `held.txt` (anything but `yes`, or no file, counts as not held), Codex's final message from `last.txt` and its log from `review.txt`. It copies the last two into the repository's common git directory (`codex-review/`, shared by every worktree, never committed) and prints the round's id, its verdict and its blocking findings: the `F<n>` marked P1 or P2. A final message not in the schema's shape is recorded as `INCONCLUSIVE`, with the reasons, and so is a run that wrote none. Its exit status says the round was saved, not that it passed. Run it for every round, a bad one included.
+It reads everything from the snapshot folder, so nothing is typed by hand: the reviewed commit from the clone's `HEAD`, whether the clone held uncommitted work, step 4's final result from `held.txt` (anything but `yes`, no file, or no `review.txt` beside it counts as not held), Codex's final message from `last.txt` and its log from `review.txt`. `--base` is what step 3's prompt diffed against; it is resolved and kept. It copies the last two into the repository's common git directory (`codex-review/`, shared by every worktree, never committed) and prints the round's id, its verdict and its blocking findings: the findings marked P1 or P2, and each earlier finding marked `NOT FIXED`, as `Earlier-F3`. A final message not in the schema's shape, or whose `earlier` does not give exactly the last round's findings a status, is recorded as `INCONCLUSIVE`, with the reasons, and so is a run that wrote none. Its exit status says the round was saved, not that it passed. Run it for every round, a bad one included.
 
-A round counts towards a merge only if it reviewed a clean commit with the whole branch diff against the merge target as its scope: one over uncommitted work is recorded but never counts, and one scoped to some paths or another base is not something `verdict.py` can see, so do not record it. A repository with no commit yet has no round to record.
+A round counts towards a merge only if it reviewed a clean commit with the whole branch diff against the merge target as its scope: one over uncommitted work is recorded but never counts, one against a base the merge target does not contain never counts, and one scoped to some paths is not something `verdict.py` can see, so do not record it. A repository with no commit yet has no round to record.
 
 ### 5. Evaluate every finding — this is the step that is not optional
 
@@ -242,11 +248,11 @@ For each one, in this order:
 3. **What does the fix break?** A suggestion that satisfies the finding and regresses a caller is not an improvement.
 4. **What did it miss?** Read the diff yourself as well. Codex is a floor, not a ceiling.
 
-Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Answer every blocking finding (P1, P2) in the record, so a merge can see nothing is left open: once its fix is committed, `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> answer --base <base> --verdict <the id step 4b printed> --finding F2 --fixed <commit>`; for one you reject, `--rejected "<why>"`, with the same reason you write down below. A fix must be a commit after the reviewed one, on this branch. An answer names its round, and is refused once a later round counts instead: a new round's findings need answers of their own. `answer` exits 3 when no round is on this branch's own commits. **Where you disagree, write down why — and where.** In the report of step 7 always; additionally in the plan file's Decision Log when the change has one, since that is the copy that outlives the session. A rejection recorded nowhere comes back next time and gets rejected again with no more evidence than the first.
+Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Answer every blocking finding (P1, P2, and `Earlier-F<n>`) in the record, so a merge can see nothing is left open: once its fix is committed, `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> answer --base <base> --verdict <the id step 4b printed> --finding F2 --fixed <commit>`; for one you reject, `--rejected "<why>"`, with the same reason you write down below. A fix must be a commit after the reviewed one, on this branch. An answer names its round, and is refused once a later round counts instead: a new round's findings need answers of their own. `answer` exits 3 when no round is on this branch's own commits. **Where you disagree, write down why — and where.** In the report of step 7 always; additionally in the plan file's Decision Log when the change has one, since that is the copy that outlives the session. A rejection recorded nowhere comes back next time and gets rejected again with no more evidence than the first.
 
 ### 6. Re-run only if the logic moved
 
-Material change to what the diff does → take a fresh snapshot and run steps 2 to 4 again, so the verdict covers what will actually ship. Comment and naming changes → don't.
+Material change to what the diff does → take a fresh snapshot and run steps 2 to 4b again, so the verdict covers what will actually ship and is recorded. Comment and naming changes → don't.
 
 ### 7. Run the repo's own gates, then report
 
@@ -256,11 +262,11 @@ Then report, in one message:
 
 - what was reviewed, and what was deliberately out of scope
 - the Codex verdict and findings, from `last.txt`: each finding's number, severity, title and evidence
-- step 4's result: `SANDBOX HELD` or `NOT SHOWN`, and each listed entry with what explains it
+- step 4's result: `SANDBOX HELD` or `NOT SHOWN`, each listed entry with what explains it, and the final `held.txt`
 - your evaluation: accepted, rejected with reasons, and anything Codex missed
 - residual risk the change does *not* address
 - gate results
-- `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> check --base <base>; echo "check exit $?"`, and what it printed. It takes the round nearest the branch's tip on the branch's own first-parent line, and exits 0 when that round reviewed a clean commit, held its sandbox, parsed, and has no blocking finding unanswered; 1 when it fails, with the reason (inconclusive among them); 3 when no round is on the branch's own commits; 2 on bad usage. It also counts the commits made since the reviewed one, which step 6 judges
+- `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> check --base <base>; echo "check exit $?"`, and what it printed. It takes the round nearest the branch's tip on the branch's own first-parent line, and exits 0 when that round reviewed a clean commit against a base the merge target contains, held its sandbox, answered in the schema's shape, and has no blocking finding unanswered; 1 when it fails, with the first reason it met (so report the message's own outcome from step 4b's output too; CHANGES REQUESTED with nothing blocking fails); 3 when no round is on the branch's own commits; 2 on bad usage. It also counts the commits made since the reviewed one, which step 6 judges
 
 Then ask whether to commit. **Never commit, push, merge, or open a PR from this skill.** It is a gate, and a gate that also ships is not a gate.
 
