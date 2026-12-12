@@ -109,7 +109,7 @@ def unique_keys(pairs: list[tuple[str, object]]) -> dict:
     return dict(pairs)
 
 
-def parse(last: str, expected: list[str] | None = None) -> dict:
+def parse(last: str, expected: list[str] | None = None, first_number: int = 1) -> dict:
     """The verdict and findings of a round, from its final message: JSON in the shape of review-schema.json, which
     `codex exec --output-schema` asks Codex for. Checked again here, field by field, since the schema is a request
     to the model; anything off makes the round INCONCLUSIVE."""
@@ -147,10 +147,17 @@ def parse(last: str, expected: list[str] | None = None) -> dict:
                 trouble.append(f"{item['id']} is used twice in {key}")
             else:
                 into[item["id"]] = item[kind]
-    # Every finding of the round before must get its status, and no other: a later round cannot drop one.
-    if expected is not None and not trouble and set(statuses) != set(expected):
-        trouble.append(f"earlier gives {sorted(statuses) or 'nothing'}, but the round before found"
-                       f" {sorted(expected) or 'nothing'}")
+    # Every finding still owed from earlier rounds must get its status, so a later round cannot drop one. A status
+    # for another earlier finding is allowed; a new finding takes a number no earlier round used.
+    if expected is not None and not trouble and not set(expected) <= set(statuses):
+        trouble.append(f"earlier leaves out {sorted(set(expected) - set(statuses))}, still owed from earlier rounds")
+    if not trouble:
+        for name in statuses:
+            if int(name[1:]) >= first_number:
+                trouble.append(f"earlier gives a status to {name}, which no earlier round found")
+        for name in findings:
+            if int(name[1:]) < first_number:
+                trouble.append(f"{name} reuses a number an earlier round used; this round numbers from F{first_number}")
     # An earlier finding Codex still sees open blocks this round too, until it is answered here.
     blocking = sorted((n for n, s in findings.items() if s in BLOCKING), key=lambda n: int(n[1:]))
     blocking += sorted((f"Earlier-{n}" for n, state in statuses.items() if state == "NOT FIXED"),
@@ -216,6 +223,41 @@ def covering(repo: str, records: list[dict], base: str, rev: str) -> dict | None
     return rounds[0] if rounds else None
 
 
+def owed_after(repo: str, directory: str, records: list[dict], before: dict) -> tuple[list[str], int]:
+    """What the round after `before` owes, and the first number it may give a new finding.
+
+    Owed: the blocking items a later round must give a status to. From `before`: what it owed itself and did not
+    mark FIXED or FIXED DIFFERENTLY (all of it, if `before` is inconclusive, since such a round settled nothing),
+    and its own findings marked P1 or P2; less any of those the session rejected with a reason in `before`. Fixes
+    stay owed until a later round marks them FIXED, which is its check of the fix. Numbers run on across rounds, so
+    a carried F1 is never confused with a new one."""
+    owed_before = before.get("expected_earlier") or []
+    first_before = number_of(before)
+    result = parse(kept_message(directory, before), owed_before, first_before)
+    if result["verdict"] == "INCONCLUSIVE":
+        owed = set(owed_before)
+    else:
+        owed = {name for name in owed_before if result["earlier"].get(name) == "NOT FIXED"}
+    owed |= {name for name, severity in result["findings"].items() if severity in BLOCKING}
+    rejected = {str(r.get("finding", "")).removeprefix("Earlier-") for r in records
+                if r["kind"] == "answer" and r.get("verdict") == before.get("id") and "rejected" in r}
+    owed -= rejected
+    used = [int(name[1:]) for name in (*owed_before, *result["findings"], *result["earlier"])]
+    return sorted(owed, key=lambda n: int(n[1:])), max([first_before, *(n + 1 for n in used)])
+
+
+def cmd_owed(args: argparse.Namespace) -> int:
+    """For the next round's prompt: the earlier findings to list, and where its numbering starts."""
+    directory = store(args.repo)
+    base, head = commit(args.repo, args.base), commit(args.repo, "HEAD")
+    records = read_records(directory)
+    before = rounds_on_line(args.repo, records, base, head)
+    owed, first_number = owed_after(args.repo, directory, records, before[0]) if before else ([], 1)
+    print(f"earlier: {', '.join(owed) or 'none'}")
+    print(f"number new findings from F{first_number}")
+    return 0
+
+
 def cmd_record(args: argparse.Namespace) -> int:
     directory = store(args.repo)
     snapshot = os.path.abspath(args.snapshot)
@@ -241,16 +283,9 @@ def cmd_record(args: argparse.Namespace) -> int:
         held = read(os.path.join(snapshot, "held.txt")).strip() == "yes" and os.path.isfile(log)
     except OSError:
         held = False  # no step 4 result, or no log whose header it read: not shown to hold
-    # The findings this round must give a status to: those of the nearest round before it whose answer had a
-    # findings list, judged by its own expectation. A round in between that wrote no answer, none in shape, or one
-    # that itself dropped an earlier finding, does not reset them.
-    expected = None
-    for before in rounds_on_line(args.repo, records, base, head):
-        previous = parse(kept_message(directory, before), before.get("expected_earlier"))
-        if previous["verdict"] != "INCONCLUSIVE" or previous["findings"]:
-            expected = sorted(previous["findings"])
-            break
-    result = parse(last, expected)
+    before = rounds_on_line(args.repo, records, base, head)
+    expected, first_number = owed_after(args.repo, directory, records, before[0]) if before else ([], 1)
+    result = parse(last, expected, first_number)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     ident = f"{now}-{head[:12]}"
     logs = os.path.join(directory, "logs")
@@ -261,7 +296,7 @@ def cmd_record(args: argparse.Namespace) -> int:
         handle.write(last)
     append(directory, {
         "kind": "verdict", "id": ident, "time": now, "ran": ran, "snapshot": snapshot, "head": head, "base": base,
-        "expected_earlier": expected,
+        "expected_earlier": expected, "first_number": first_number,
         "clean": clean, "held": held,
         "last": f"logs/{ident}.last", "last_sha256": digest(last),
         "verdict": result["verdict"], "blocking": result["blocking"],
@@ -270,7 +305,12 @@ def cmd_record(args: argparse.Namespace) -> int:
           f" sandbox {'held' if held else 'NOT SHOWN'}{'' if clean else '; uncommitted work, so no merge counts it'}")
     for reason in result["trouble"]:
         print(f"  inconclusive: {reason}")
+    print("  for the next round, see `verdict.py ... owed --base BASE` once its answers are in")
     return 0
+
+
+def number_of(record: dict) -> int:
+    return record["first_number"] if isinstance(record.get("first_number"), int) else 1
 
 
 def kept_message(directory: str, record: dict) -> str:
@@ -295,7 +335,7 @@ def cmd_answer(args: argparse.Namespace) -> int:
         print(f"round {args.verdict} is not the one that counts for this branch now ({record.get('id')})",
               file=sys.stderr)
         return 1
-    blocking = parse(kept_message(directory, record), record.get("expected_earlier"))["blocking"]
+    blocking = parse(kept_message(directory, record), record.get("expected_earlier"), number_of(record))["blocking"]
     if args.finding not in blocking:
         print(f"{args.finding} is not a blocking finding of round {record['id']}"
               f" (blocking: {', '.join(blocking) or 'none'})", file=sys.stderr)
@@ -341,7 +381,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     if record is None:
         print(f"no Codex round on a commit of {args.rev}'s own line outside {args.base}", file=sys.stderr)
         return NONE_COVERS
-    result = parse(kept_message(directory, record), record.get("expected_earlier"))
+    result = parse(kept_message(directory, record), record.get("expected_earlier"), number_of(record))
     later = git(args.repo, "rev-list", "--count", f"{record['head']}..{rev}")
     where = f"round {record['id']} ({later} commit(s) since)"
     if not isinstance(record.get("base"), str) or not is_ancestor(args.repo, record["base"], base):
@@ -385,12 +425,14 @@ def main(argv: list[str] | None = None) -> int:
     how = answer.add_mutually_exclusive_group(required=True)
     how.add_argument("--fixed", help="the commit that fixes it")
     how.add_argument("--rejected", help="why it is not changed")
+    owed = steps.add_parser("owed")
+    owed.add_argument("--base", required=True, help="the branch this one merges into")
     check = steps.add_parser("check")
     check.add_argument("--base", required=True, help="the branch this one merges into")
     check.add_argument("--rev", default="HEAD")
     args = parser.parse_args(argv)
     try:
-        return {"record": cmd_record, "answer": cmd_answer, "check": cmd_check}[args.step](args)
+        return {"record": cmd_record, "answer": cmd_answer, "owed": cmd_owed, "check": cmd_check}[args.step](args)
     except Refused as refusal:
         print(refusal, file=sys.stderr)
         return 1

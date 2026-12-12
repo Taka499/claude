@@ -70,7 +70,7 @@ class VerdictRecord(unittest.TestCase):
 
     def run_verdict(self, step: str, *args: str, repo: str | None = None, base: str = "develop"
                     ) -> subprocess.CompletedProcess:
-        extra = ("--base", base) if step in ("check", "answer") else ()
+        extra = ("--base", base) if step in ("check", "answer", "owed") else ()
         return subprocess.run([sys.executable, "-I", VERDICT, "--repo", repo or self.repo, step, *extra, *args],
                               env=ENV, capture_output=True, text=True, timeout=30, check=False)
 
@@ -180,6 +180,7 @@ class VerdictRecord(unittest.TestCase):
 
     def test_an_earlier_finding_not_fixed_blocks_until_answered(self):
         """Security review, round 2: a NOT FIXED status must not be dropped."""
+        self.record(message("CHANGES REQUESTED", [finding(1, "P1"), finding(2, "P2")]))
         self.record(message("LGTM", earlier=[{"id": "F1", "status": "NOT FIXED"}, {"id": "F2", "status": "FIXED"}]))
         self.assert_check(1, "open: Earlier-F1")
         self.answer("Earlier-F1", "--rejected", "rejected in round 1: intended")
@@ -248,11 +249,11 @@ class VerdictRecord(unittest.TestCase):
     def test_answers_belong_to_one_round(self):
         """Security review: answers to an earlier round on the same commit do not close a later round's."""
         self.record(CHANGES)
-        for finding in ("F1", "F4"):
-            self.answer(finding, "--rejected", "not real")
+        for name in ("F1", "F4"):
+            self.answer(name, "--rejected", "not real")
         self.assert_check(0)
-        self.record(message("CHANGES REQUESTED", json.loads(CHANGES)["findings"], ALL_FIXED))
-        self.assert_check(1, "open: F1, F4")
+        self.record(message("CHANGES REQUESTED", [finding(5, "P1"), finding(6, "P2")], ALL_FIXED))
+        self.assert_check(1, "open: F5, F6")
 
     def test_an_answer_names_the_round_it_answers(self):
         """Codex round 1, F6: a delayed answer meant for round A must not land on round B."""
@@ -363,12 +364,53 @@ class VerdictRecord(unittest.TestCase):
         """Codex round 3, F3: a later LGTM cannot drop round 1's open P1 by leaving earlier empty."""
         self.record(CHANGES)
         self.record(LGTM)
-        self.assert_check(1, "but the round before found")
+        self.assert_check(1, "leaves out ['F1', 'F4']")
         self.record(None)  # a run in between that wrote no answer does not reset what is owed
         self.record(message("LGTM", earlier=[{"id": "F1", "status": "FIXED"}]))
-        self.assert_check(1, "but the round before found")
+        self.assert_check(1, "leaves out ['F4']")
         self.record(message("LGTM", earlier=[{"id": f"F{n}", "status": "FIXED"} for n in (1, 2, 3, 4)]))
         self.assert_check(0)
+
+    def test_a_finding_still_not_fixed_stays_owed(self):
+        """Security review, round 3: NOT FIXED in round 2, then an LGTM that forgets it, must not pass."""
+        self.record(message("CHANGES REQUESTED", [finding(1, "P1")]))
+        self.record(message("CHANGES REQUESTED", earlier=[{"id": "F1", "status": "NOT FIXED"}]))
+        self.assert_check(1, "open: Earlier-F1")
+        self.record(LGTM)
+        self.assert_check(1, "leaves out ['F1']")
+        self.record(message("LGTM", earlier=[{"id": "F1", "status": "FIXED"}]))
+        self.assert_check(0)
+
+    def test_an_inconclusive_round_settles_nothing(self):
+        """Security review, round 3: a round with findings but no earlier statuses must not replace what is owed."""
+        self.record(message("CHANGES REQUESTED", [finding(1, "P1")]))
+        self.record(message("CHANGES REQUESTED", [finding(2, "P1")]))  # leaves out F1: inconclusive
+        self.assert_check(1, "leaves out ['F1']")
+        self.record(message("LGTM", earlier=[{"id": "F2", "status": "FIXED"}]))
+        self.assert_check(1, "leaves out ['F1']")
+        self.record(message("LGTM", earlier=[{"id": "F1", "status": "FIXED"}, {"id": "F2", "status": "FIXED"}]))
+        self.assert_check(0)
+
+    def test_a_rejected_finding_is_no_longer_owed(self):
+        self.record(message("CHANGES REQUESTED", [finding(1, "P1")]))
+        self.answer("F1", "--rejected", "intended")
+        self.record(LGTM)
+        self.assert_check(0)
+
+    def test_numbers_run_on_across_rounds(self):
+        """A new finding may not take a number an earlier round used, nor a status a number none used."""
+        self.record(message("CHANGES REQUESTED", [finding(1, "P1")]))
+        self.record(message("CHANGES REQUESTED", [finding(1, "P2")], [{"id": "F1", "status": "FIXED"}]))
+        self.assert_check(1, "reuses a number")
+        self.record(message("LGTM", earlier=[{"id": "F1", "status": "FIXED"}, {"id": "F9", "status": "FIXED"}]))
+        self.assert_check(1, "which no earlier round found")
+
+    def test_owed_says_what_the_next_prompt_lists(self):
+        self.record(message("CHANGES REQUESTED", [finding(1, "P1"), finding(2, "P3"), finding(3, "P2")]))
+        self.answer("F3", "--rejected", "intended")
+        result = self.run_verdict("owed")
+        self.assertIn("earlier: F1", result.stdout)
+        self.assertIn("number new findings from F4", result.stdout)
 
     def test_a_ledger_key_given_twice_is_refused(self):
         """Codex round 3, F4: a ledger line read with a repeated key could hide an edit from its seal."""
