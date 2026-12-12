@@ -405,6 +405,16 @@ class VerdictRecord(unittest.TestCase):
         self.record(message("LGTM", earlier=[{"id": "F1", "status": "FIXED"}, {"id": "F9", "status": "FIXED"}]))
         self.assert_check(1, "which no earlier round found")
 
+    def test_a_round_recorded_before_owed_sets_reads_as_it_did(self):
+        """A record with expected_earlier null (written before owed sets) is not held to the numbering rules."""
+        self.record(message("LGTM", earlier=[{"id": "F3", "status": "FIXED"}]))
+        record = self.records()[0]
+        self.assertEqual(record["expected_earlier"], [])
+        self.assert_check(1, "which no earlier round found")
+        legacy = {k: v for k, v in record.items() if k not in ("first_number",)}
+        self.rewrite([dict(legacy, expected_earlier=None)])
+        self.assert_check(0)
+
     def test_owed_says_what_the_next_prompt_lists(self):
         self.record(message("CHANGES REQUESTED", [finding(1, "P1"), finding(2, "P3"), finding(3, "P2")]))
         self.answer("F3", "--rejected", "intended")

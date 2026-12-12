@@ -151,7 +151,7 @@ def parse(last: str, expected: list[str] | None = None, first_number: int = 1) -
     # for another earlier finding is allowed; a new finding takes a number no earlier round used.
     if expected is not None and not trouble and not set(expected) <= set(statuses):
         trouble.append(f"earlier leaves out {sorted(set(expected) - set(statuses))}, still owed from earlier rounds")
-    if not trouble:
+    if expected is not None and not trouble:  # None: a round recorded before owed sets existed
         for name in statuses:
             if int(name[1:]) >= first_number:
                 trouble.append(f"earlier gives a status to {name}, which no earlier round found")
