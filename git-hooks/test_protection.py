@@ -424,6 +424,26 @@ class GlobalHook(unittest.TestCase):
         check = subprocess.run(["sh", INSTALL_GLOBAL, "--check"], env=env, capture_output=True, text=True, check=False)
         self.assertNotEqual(check.returncode, 0)
 
+    def test_a_probe_that_cannot_set_up_says_so_and_cleans_up(self):
+        """Codex review, round 3: under set -e a failed probe ended the script before its report."""
+        home = os.path.join(self.temp.name, "home7")
+        scratch_root = os.path.join(self.temp.name, "tmp7")
+        os.makedirs(home)
+        os.makedirs(scratch_root)
+        env = dict(ENV, HOME=home, XDG_CONFIG_HOME=os.path.join(home, ".config"),
+                   GIT_CONFIG_GLOBAL=os.path.join(home, ".gitconfig"), TMPDIR=scratch_root)
+        self.assertEqual(subprocess.run(["sh", INSTALL_GLOBAL], env=env, capture_output=True, check=False).returncode, 0)
+        blocker = os.path.join(home, "no-push")  # another pre-push hook that refuses every push, the seed included
+        with open(blocker, "w") as handle:
+            handle.write("#!/bin/sh\necho blocked >&2\nexit 1\n")
+        os.chmod(blocker, 0o755)
+        with open(os.path.join(home, ".gitconfig"), "a") as handle:
+            handle.write(f'[hook "no-push"]\n\tevent = pre-push\n\tcommand = {blocker}\n')
+        check = subprocess.run(["sh", INSTALL_GLOBAL, "--check"], env=env, capture_output=True, text=True, check=False)
+        self.assertNotEqual(check.returncode, 0)
+        self.assertIn("could not set up its scratch push", check.stderr)
+        self.assertEqual(os.listdir(scratch_root), [])
+
     def test_check_fails_when_the_installed_copy_is_not_executable(self):
         """Codex review, round 3: a copy git cannot run, with another hook printing the message, passed."""
         home = os.path.join(self.temp.name, "home5")
@@ -657,11 +677,33 @@ class PushGuard(unittest.TestCase):
         `github.com/Taka499/...` path names no owner."""
         self.feature()
         line = f"refs/heads/feat {self.repo.tip('feat')} refs/heads/develop {self.root}"
-        for url in ("relative/path:local.git", "C:/repos/x.git"):
-            with self.subTest(url=url):
-                self.assertIn("protect-push: refusing", self.hook(line, url=url).stderr)
+        self.assertIn("protect-push: refusing", self.hook(line, url="relative/path:local.git").stderr)
+        # Codex review, round 3: macOS git reads a drive letter as scp-like host:path, so it is not local.
+        self.assertEqual(self.hook(line, url="C:/repos/x.git").returncode, 0)
         self.repo.git("remote", "set-url", "origin", "https://github.com/receptron/mulmoterminal.git")
         self.assertEqual(self.hook(line, url="github.com/Taka499/local.git").returncode, 0)
+
+    def test_a_partial_clone_fetch_url_still_names_the_owner(self):
+        """Codex review, round 3: `git remote -v` prints `(fetch) [blob:none]` for a partial clone."""
+        self.repo.git("remote", "add", "fork", "https://github.com/Taka499/x.git")
+        self.repo.git("config", "remote.fork.promisor", "true")
+        self.repo.git("config", "remote.fork.partialclonefilter", "blob:none")
+        self.repo.git("config", "remote.fork.pushurl", "https://github.com/receptron/x.git")
+        self.repo.git("remote", "set-url", "origin", "https://github.com/receptron/mulmoterminal.git")
+        self.assertIn("[blob:none]", self.repo.git("remote", "-v").stdout)
+        self.feature()
+        line = f"refs/heads/feat {self.repo.tip('feat')} refs/heads/develop {self.root}"
+        self.assertIn("protect-push: refusing", self.hook(line, url="https://github.com/receptron/x.git").stderr)
+
+    def test_head_through_a_symbolic_develop_is_not_develop(self):
+        """Codex review, round 3: HEAD -> develop -> feat names develop but sends feat. Refused whether HEAD is
+        followed to feat (the same-branch check) or stops at develop (the merge-only check)."""
+        self.feature()
+        self.repo.git("switch", "-q", "--detach")
+        self.repo.git("symbolic-ref", "refs/heads/develop", "refs/heads/feat")
+        self.repo.git("symbolic-ref", "HEAD", "refs/heads/develop")
+        line = f"HEAD {self.repo.tip('feat')} refs/heads/develop {self.root}"
+        self.assertIn("protect-push: refusing", self.hook(line).stderr)
 
     def test_a_plain_commit_on_develop(self):
         """Local develop can hold plain commits where its own hook did not run (Apple's git, the bypass)."""

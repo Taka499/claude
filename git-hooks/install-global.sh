@@ -69,8 +69,7 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/protect-branches.XXXXXX")
         [ "$(git rev-parse feature)" != "$before" ] || exit 2
     git -c push.gpgSign=false -c push.pushOption= push -q origin feature:develop 2> pushed.txt || true
     [ "$(git --git-dir=../remote.git rev-parse develop)" = "$before" ] && grep -q "protect-push: refusing to send refs/heads/feature to develop" pushed.txt
-)
-probe=$?
+) && probe=0 || probe=$?  # tested, not run bare: under set -e a failing probe would end the script here
 rm -rf "$scratch"
 if [ "$probe" -eq 2 ]; then
     echo "protect-push: the probe could not set up its scratch push (see above); the hooks were not tested" >&2
