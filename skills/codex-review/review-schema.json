@@ -5,7 +5,7 @@
   "required": ["earlier", "findings", "verdict"],
   "properties": {
     "earlier": {
-      "description": "Round 2 and later: one entry per finding of the previous round, by its number there. Empty in round 1.",
+      "description": "One entry for each earlier finding the prompt lists, by its number there. Empty when it lists none.",
       "type": "array",
       "items": {
         "type": "object",
@@ -18,14 +18,13 @@
       }
     },
     "findings": {
-      "description": "Every finding of this round, numbered from F1, each number once.",
+      "description": "Every new finding of this round. They have no numbers: verdict.py gives them theirs. An earlier finding still open is NOT FIXED under earlier, not a new finding.",
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "severity", "title", "evidence", "fix"],
+        "required": ["severity", "title", "evidence", "fix"],
         "properties": {
-          "id": {"type": "string", "pattern": "^F[1-9][0-9]*$"},
           "severity": {"enum": ["P1", "P2", "P3", "UNVERIFIED"]},
           "title": {"type": "string"},
           "evidence": {"type": "string"},
