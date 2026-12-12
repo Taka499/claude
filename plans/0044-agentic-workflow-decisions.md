@@ -31,6 +31,7 @@ The user asked, on 2026-12-09, how to (1) bring the multi-agent development loop
 4. #81 — the port (paused).
 5. #80 — `scaffold-project` and `project-template` write the opt-in for new projects.
 6. Ongoing: a rule a script now enforces keeps one pointer line in prose, not its paragraph.
+7. When #77–#80 are done: hand the user a ready-to-paste prompt for gkms-contest-ai's coordinator that explains the situation — the new merge rule and how to opt in, the review contract's verdict format its merge script can check, and that the port (#81) waits for its loop update. The user asked for this on 2026-12-12, so that the D1 change lands in that update once rather than twice. The harness sessions do not edit gkms-contest-ai themselves.
 
 ## Not doing, and when to revisit
 
