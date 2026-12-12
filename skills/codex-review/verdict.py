@@ -1,38 +1,43 @@
 """Keep each /codex-review verdict, tied to the commit it reviewed, where a merge script can check it.
 
-    verdict.py --repo R record --snapshot DIR
+    verdict.py --repo R record --snapshot DIR --base BASE
         after step 4: keep the round's verdict; prints the round's id
     verdict.py --repo R answer --base BASE --verdict ID --finding F2 (--fixed SHA | --rejected REASON)
         step 5: answer a blocking finding of that round
     verdict.py --repo R check --base BASE [--rev REV]
         may REV merge into BASE, as far as Codex's review goes?
 
-`record` reads the snapshot folder of /codex-review step 2 to 4, not paths the caller names one by one:
+`record` reads the snapshot folder of /codex-review steps 2 to 4, not paths the caller names one by one:
 DIR/repo (the clone Codex read: its HEAD is the reviewed commit, and it must hold no uncommitted change),
-DIR/last.txt (Codex's final message, from `codex exec -o`, in the shape of review-schema.json), DIR/review.txt (its whole log) and DIR/held.txt
-(step 4's result; anything but `yes`, no file, or no log beside it, is a sandbox not shown to hold). It refuses a snapshot whose
+DIR/last.txt (Codex's final message, from `codex exec -o`, in the shape of review-schema.json), DIR/review.txt
+(its whole log) and DIR/held.txt (step 4's final result; anything but `yes`, no file, or no log beside it, is a
+sandbox not shown to hold). BASE is what Codex diffed against, resolved and kept. It refuses a snapshot whose
 repo has no commit. Its exit status says the round was saved, not that it passed.
 
 Everything lives in R's common git directory, under codex-review/, so every worktree of one repository shares it
 and nothing is committed: logs/<id>.last and logs/<id>.log, copies of the final message and the log, and
 verdicts.jsonl, one line per round and per answer. The verdict and findings are read from the final message,
-which Codex writes itself, never from the log, where command output could imitate them. `check` re-reads the
-kept message against its hash, refuses a verdicts.jsonl line whose seal (a hash over its fields) no longer
-matches, and re-checks every field it relies on. It resists honest mistakes and model
-output that imitates the format; it is not tamper-proof against a process that rewrites both files.
+which Codex writes itself, never from the log, where command output could imitate them. Every step refuses a
+verdicts.jsonl line whose seal (a hash over its fields) no longer matches, a key given twice, and a kept message
+in logs/ with no line, so an edited or lost line stops the gate instead of changing its answer. `check` re-reads
+the kept message against its hash and re-checks every field it relies on. It resists honest mistakes, answers off
+the schema and accidental edits; it is not tamper-proof against a process that rewrites the files on purpose.
 
-Which round counts: the commits on REV's first-parent line that are not in BASE, nearest REV first; the first
-of them with a recorded round, and of its rounds the one Codex ran last (when it wrote last.txt). Recording the
-same snapshot twice is a no-op. A review on a branch merged in from the
-side does not count. `check` passes when that round's snapshot was a clean commit, its sandbox held, its final
-message parses, and every blocking finding (P1 or P2) has an answer: a commit after the reviewed one that REV
-still contains, or a non-blank reason. Commits made after the reviewed one are counted, not judged.
+Which round counts: the commits on REV's first-parent line that are not in BASE, nearest REV first; the first of
+them with a recorded round, and of its rounds the one that ended last (the last write of its log or answer).
+Recording the same snapshot twice is a no-op. A review on a branch merged in from the side does not count.
+`check` passes when that round reviewed the diff against a commit BASE contains, from a clean commit, with its
+sandbox held, its answer in the schema's shape, and every blocking finding answered: by a commit after the
+reviewed one that REV still contains, or by a non-blank reason. Commits made after the reviewed one are counted,
+not judged.
 
 The final message is JSON in the shape of review-schema.json, beside this file, which step 3 hands to
 `codex exec --output-schema`: earlier (each previous-round finding's status), findings (id F<n>, severity P1, P2,
 P3 or UNVERIFIED, title, evidence, fix) and verdict. It is checked again here, since a schema is a request to the
-model: any other shape, a repeated number, or an unknown value is INCONCLUSIVE and does not pass. A finding marked
-P1 or P2 blocks, and so does an earlier one marked NOT FIXED, as `Earlier-F3`, answered like a finding of this round.
+model: any other shape, a repeated number, a key given twice, an unknown value, or an `earlier` that does not
+give exactly the round before's findings is INCONCLUSIVE and does not pass. Blocking: a finding marked P1 or P2,
+and an earlier one marked NOT FIXED, as `Earlier-F3`, answered like a finding of this round. CHANGES REQUESTED
+with nothing blocking does not pass, since nothing tells what is open.
 
 Exit status: 0 done or passing; 1 refused, or `check` failing, with the reason; 2 bad usage; 3 no round on REV's
 own commits (for `answer`, on HEAD's). Plan 0046, issue #78.
@@ -48,6 +53,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 SEVERITIES = ("P1", "P2", "P3", "UNVERIFIED")
 STATES = ("FIXED", "NOT FIXED", "FIXED DIFFERENTLY")
@@ -103,7 +109,7 @@ def unique_keys(pairs: list[tuple[str, object]]) -> dict:
     return dict(pairs)
 
 
-def parse(last: str) -> dict:
+def parse(last: str, expected: list[str] | None = None) -> dict:
     """The verdict and findings of a round, from its final message: JSON in the shape of review-schema.json, which
     `codex exec --output-schema` asks Codex for. Checked again here, field by field, since the schema is a request
     to the model; anything off makes the round INCONCLUSIVE."""
@@ -116,7 +122,7 @@ def parse(last: str) -> dict:
         data = None
     if not isinstance(data, dict):
         return {"verdict": "INCONCLUSIVE", "trouble": ["the final message is not a JSON object"],
-                "findings": findings, "blocking": []}
+                "findings": findings, "earlier": statuses, "blocking": []}
     if set(data) != {"earlier", "findings", "verdict"}:
         trouble.append(f"its fields are {sorted(data)}, not earlier, findings and verdict")
     if data.get("verdict") not in VERDICTS:
@@ -141,12 +147,16 @@ def parse(last: str) -> dict:
                 trouble.append(f"{item['id']} is used twice in {key}")
             else:
                 into[item["id"]] = item[kind]
+    # Every finding of the round before must get its status, and no other: a later round cannot drop one.
+    if expected is not None and not trouble and set(statuses) != set(expected):
+        trouble.append(f"earlier gives {sorted(statuses) or 'nothing'}, but the round before found"
+                       f" {sorted(expected) or 'nothing'}")
     # An earlier finding Codex still sees open blocks this round too, until it is answered here.
     blocking = sorted((n for n, s in findings.items() if s in BLOCKING), key=lambda n: int(n[1:]))
     blocking += sorted((f"Earlier-{n}" for n, state in statuses.items() if state == "NOT FIXED"),
                        key=lambda n: int(n[len("Earlier-F"):]))
     return {"verdict": "INCONCLUSIVE" if trouble else data["verdict"], "trouble": trouble,
-            "findings": findings, "blocking": blocking}
+            "findings": findings, "earlier": statuses, "blocking": blocking}
 
 
 def seal(record: dict) -> str:
@@ -163,14 +173,20 @@ def read_records(directory: str) -> list[dict]:
         for number, line in enumerate(handle, 1):
             if line.strip():
                 try:
-                    record = json.loads(line)
+                    record = json.loads(line, object_pairs_hook=unique_keys)
                 except ValueError:
-                    raise Refused(f"verdicts.jsonl line {number} is not JSON") from None
+                    raise Refused(f"verdicts.jsonl line {number} is not JSON with each key once") from None
                 if not isinstance(record, dict) or record.get("kind") not in ("verdict", "answer"):
                     raise Refused(f"verdicts.jsonl line {number} is neither a round nor an answer")
                 if record.get("seal") != seal(record):
                     raise Refused(f"verdicts.jsonl line {number} has changed since it was written")
                 records.append(record)
+    # Every kept message has its line: a line lost by accident must not revive the round before it.
+    ids = {record.get("id") for record in records if record["kind"] == "verdict"}
+    logs = os.path.join(directory, "logs")
+    kept = {name[:-len(".last")] for name in os.listdir(logs) if name.endswith(".last")} if os.path.isdir(logs) else set()
+    if kept - ids:
+        raise Refused(f"round {sorted(kept - ids)[0]} has its message in logs/ but no line in verdicts.jsonl")
     return records
 
 
@@ -180,18 +196,24 @@ def append(directory: str, record: dict) -> None:
         handle.write(json.dumps(dict(record, seal=seal(record)), sort_keys=True) + "\n")
 
 
-def covering(repo: str, records: list[dict], base: str, rev: str) -> dict | None:
-    """The round that counts for rev: on its first-parent line outside base, nearest rev, and of the rounds on
-    that commit the one Codex ran last (by when it wrote its final message), not the one recorded last."""
-    rounds: dict[str, dict] = {}
+def rounds_on_line(repo: str, records: list[dict], base: str, rev: str) -> list[dict]:
+    """The rounds on rev's first-parent line outside base: nearest rev first, and on one commit, the one that ended
+    last first."""
+    by_head: dict[str, list[dict]] = {}
     for record in records:
-        if record["kind"] == "verdict" and isinstance(record.get("head"), str) \
-                and (record["head"] not in rounds or record.get("ran", 0) >= rounds[record["head"]].get("ran", 0)):
-            rounds[record["head"]] = record
+        if record["kind"] == "verdict" and isinstance(record.get("head"), str):
+            by_head.setdefault(record["head"], []).append(record)
+    ordered = []
     for sha in git(repo, "rev-list", "--first-parent", f"{base}..{rev}").split():
-        if sha in rounds:
-            return rounds[sha]
-    return None
+        ordered += sorted(by_head.get(sha, []), key=lambda r: r.get("ran", 0) if isinstance(r.get("ran"), int) else 0,
+                          reverse=True)
+    return ordered
+
+
+def covering(repo: str, records: list[dict], base: str, rev: str) -> dict | None:
+    """The round that counts for rev."""
+    rounds = rounds_on_line(repo, records, base, rev)
+    return rounds[0] if rounds else None
 
 
 def cmd_record(args: argparse.Namespace) -> int:
@@ -201,21 +223,34 @@ def cmd_record(args: argparse.Namespace) -> int:
     head = commit(clone, "HEAD")
     commit(args.repo, head)  # the reviewed commit must be one of this repository's
     clean = git(clone, "status", "--porcelain", "--untracked-files=all") == ""
+    base = commit(args.repo, args.base)
+    log = os.path.join(snapshot, "review.txt")
     try:
         last = read(os.path.join(snapshot, "last.txt"))
-        ran = os.stat(os.path.join(snapshot, "last.txt")).st_mtime_ns
     except OSError:
-        last, ran = "", 0  # Codex wrote no final message: the round is inconclusive, and recorded as such
-    for earlier in read_records(directory):
+        last = ""  # Codex wrote no final message: the round is inconclusive, and recorded as such
+    # When the run ended: the last write of its log or its answer. A run that wrote neither is ordered by now.
+    times = [os.stat(path).st_mtime_ns for path in (log, os.path.join(snapshot, "last.txt")) if os.path.isfile(path)]
+    ran = max(times) if times else time.time_ns()
+    records = read_records(directory)
+    for earlier in records:
         if earlier["kind"] == "verdict" and earlier.get("snapshot") == snapshot and earlier.get("ran") == ran:
             print(f"already recorded as round {earlier['id']}")
             return 0
-    log = os.path.join(snapshot, "review.txt")
     try:
         held = read(os.path.join(snapshot, "held.txt")).strip() == "yes" and os.path.isfile(log)
     except OSError:
         held = False  # no step 4 result, or no log whose header it read: not shown to hold
-    result = parse(last)
+    # The findings this round must give a status to: those of the nearest round before it whose answer had a
+    # findings list, judged by its own expectation. A round in between that wrote no answer, none in shape, or one
+    # that itself dropped an earlier finding, does not reset them.
+    expected = None
+    for before in rounds_on_line(args.repo, records, base, head):
+        previous = parse(kept_message(directory, before), before.get("expected_earlier"))
+        if previous["verdict"] != "INCONCLUSIVE" or previous["findings"]:
+            expected = sorted(previous["findings"])
+            break
+    result = parse(last, expected)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     ident = f"{now}-{head[:12]}"
     logs = os.path.join(directory, "logs")
@@ -225,7 +260,8 @@ def cmd_record(args: argparse.Namespace) -> int:
     with open(os.path.join(logs, f"{ident}.last"), "w", encoding="utf-8") as handle:
         handle.write(last)
     append(directory, {
-        "kind": "verdict", "id": ident, "time": now, "ran": ran, "snapshot": snapshot, "head": head,
+        "kind": "verdict", "id": ident, "time": now, "ran": ran, "snapshot": snapshot, "head": head, "base": base,
+        "expected_earlier": expected,
         "clean": clean, "held": held,
         "last": f"logs/{ident}.last", "last_sha256": digest(last),
         "verdict": result["verdict"], "blocking": result["blocking"],
@@ -259,7 +295,7 @@ def cmd_answer(args: argparse.Namespace) -> int:
         print(f"round {args.verdict} is not the one that counts for this branch now ({record.get('id')})",
               file=sys.stderr)
         return 1
-    blocking = parse(kept_message(directory, record))["blocking"]
+    blocking = parse(kept_message(directory, record), record.get("expected_earlier"))["blocking"]
     if args.finding not in blocking:
         print(f"{args.finding} is not a blocking finding of round {record['id']}"
               f" (blocking: {', '.join(blocking) or 'none'})", file=sys.stderr)
@@ -305,9 +341,13 @@ def cmd_check(args: argparse.Namespace) -> int:
     if record is None:
         print(f"no Codex round on a commit of {args.rev}'s own line outside {args.base}", file=sys.stderr)
         return NONE_COVERS
-    result = parse(kept_message(directory, record))
+    result = parse(kept_message(directory, record), record.get("expected_earlier"))
     later = git(args.repo, "rev-list", "--count", f"{record['head']}..{rev}")
     where = f"round {record['id']} ({later} commit(s) since)"
+    if not isinstance(record.get("base"), str) or not is_ancestor(args.repo, record["base"], base):
+        print(f"{where}: it reviewed the diff against {str(record.get('base'))[:12]}, which {args.base} does not"
+              " contain, so the merge would bring in commits it did not see", file=sys.stderr)
+        return 1
     if record.get("clean") is not True:
         print(f"{where}: it reviewed uncommitted work, which is not what merges", file=sys.stderr)
         return 1
@@ -337,6 +377,7 @@ def main(argv: list[str] | None = None) -> int:
     steps = parser.add_subparsers(dest="step", required=True)
     record = steps.add_parser("record")
     record.add_argument("--snapshot", required=True, help="the review's snapshot folder from step 2")
+    record.add_argument("--base", required=True, help="what Codex diffed against: the branch this one merges into")
     answer = steps.add_parser("answer")
     answer.add_argument("--base", required=True, help="the branch this one merges into")
     answer.add_argument("--verdict", required=True, help="the round's id, as record printed it")

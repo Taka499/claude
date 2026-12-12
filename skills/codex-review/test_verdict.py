@@ -41,6 +41,7 @@ def message(verdict: str, findings: list[dict] = (), earlier: list[dict] = ()) -
 
 
 LGTM = message("LGTM")
+ALL_FIXED = [{"id": f"F{n}", "status": "FIXED"} for n in (1, 2, 3, 4)]
 CHANGES = message("CHANGES REQUESTED", [finding(1, "P1"), finding(2, "P3"), finding(3, "UNVERIFIED"),
                                         finding(4, "P2")])
 
@@ -78,7 +79,7 @@ class VerdictRecord(unittest.TestCase):
         return self.record_snapshot(self.snapshot(last, held, head, dirty))
 
     def record_snapshot(self, snapshot: str) -> subprocess.CompletedProcess:
-        result = self.run_verdict("record", "--snapshot", snapshot)
+        result = self.run_verdict("record", "--snapshot", snapshot, "--base", "develop")
         found = re.search(r"recorded round (\S+):", result.stdout)
         if found:
             self.rounds.append(found.group(1))
@@ -250,7 +251,7 @@ class VerdictRecord(unittest.TestCase):
         for finding in ("F1", "F4"):
             self.answer(finding, "--rejected", "not real")
         self.assert_check(0)
-        self.record(CHANGES)
+        self.record(message("CHANGES REQUESTED", json.loads(CHANGES)["findings"], ALL_FIXED))
         self.assert_check(1, "open: F1, F4")
 
     def test_an_answer_names_the_round_it_answers(self):
@@ -339,6 +340,56 @@ class VerdictRecord(unittest.TestCase):
         result = self.answer("F1", "--fixed", "")
         self.assertEqual(result.returncode, 1)
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_a_newer_run_without_an_answer_supersedes_an_older_lgtm(self):
+        """Codex round 3, F1: a run that wrote no last.txt is ordered by its log, not placed first."""
+        self.record(LGTM)
+        self.record(None)
+        self.assert_check(1, "not a JSON object")
+
+    def test_a_review_against_another_base_does_not_count(self):
+        """Codex round 3, F2: reviewed against a base the merge target does not contain."""
+        self.git("branch", "main", "develop")
+        self.git("switch", "-q", "main")
+        self.commit("only on main")
+        self.git("switch", "-q", "feat")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.reviewed = self.git("rev-parse", "HEAD")
+        snapshot = self.snapshot(LGTM)
+        self.run_verdict("record", "--snapshot", snapshot, "--base", "main")
+        self.assert_check(1, "does not contain")
+
+    def test_a_later_round_must_give_every_earlier_finding_its_status(self):
+        """Codex round 3, F3: a later LGTM cannot drop round 1's open P1 by leaving earlier empty."""
+        self.record(CHANGES)
+        self.record(LGTM)
+        self.assert_check(1, "but the round before found")
+        self.record(None)  # a run in between that wrote no answer does not reset what is owed
+        self.record(message("LGTM", earlier=[{"id": "F1", "status": "FIXED"}]))
+        self.assert_check(1, "but the round before found")
+        self.record(message("LGTM", earlier=[{"id": f"F{n}", "status": "FIXED"} for n in (1, 2, 3, 4)]))
+        self.assert_check(0)
+
+    def test_a_ledger_key_given_twice_is_refused(self):
+        """Codex round 3, F4: a ledger line read with a repeated key could hide an edit from its seal."""
+        self.record(LGTM)
+        path = os.path.join(self.store(), "verdicts.jsonl")
+        with open(path) as handle:
+            line = handle.read().rstrip("\n")
+        with open(path, "w") as handle:
+            handle.write(line[:-1] + ', "held": true}\n')
+        self.assert_check(1, "each key once")
+
+    def test_a_lost_ledger_line_is_refused(self):
+        """Codex round 3, F5: deleting the newest round's line must not revive the LGTM before it."""
+        self.record(LGTM)
+        self.record(message("CHANGES REQUESTED", [finding(1, "P1")]))
+        path = os.path.join(self.store(), "verdicts.jsonl")
+        with open(path) as handle:
+            lines = handle.readlines()
+        with open(path, "w") as handle:
+            handle.writelines(lines[:-1])
+        self.assert_check(1, "no line in verdicts.jsonl")
 
     def test_a_worktree_shares_the_record(self):
         self.record(LGTM)
