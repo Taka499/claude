@@ -59,16 +59,23 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/protect-branches.XXXXXX")
     # up as itself, then a feature branch sent to develop must be refused with this hook's message.
     # Push signing is switched off for the probe, as commit signing is above; a seed push that fails anyway
     # prints why and fails the probe, rather than letting the refusal below be someone else's.
-    git init -q --bare ../remote.git && git remote add origin ../remote.git || exit 1
-    git -c push.gpgSign=false push -q origin develop 2> seeded.txt || { cat seeded.txt >&2; exit 1; }
+    # Inherited push options are cleared too: a bare receiver that does not advertise them refuses the push.
+    # A setup step that fails exits 2, so it is not reported as a git that ignores config-defined hooks.
+    git init -q --bare ../remote.git && git remote add origin ../remote.git || exit 2
+    git -c push.gpgSign=false -c push.pushOption= push -q origin develop 2> seeded.txt ||
+        { cat seeded.txt >&2; exit 2; }
     git switch -q -c feature &&
         git -c user.name=p -c user.email=p@p -c commit.gpgSign=false commit -q --no-verify --allow-empty -m feature &&
-        [ "$(git rev-parse feature)" != "$before" ] || exit 1
-    git -c push.gpgSign=false push -q origin feature:develop 2> pushed.txt || true
+        [ "$(git rev-parse feature)" != "$before" ] || exit 2
+    git -c push.gpgSign=false -c push.pushOption= push -q origin feature:develop 2> pushed.txt || true
     [ "$(git --git-dir=../remote.git rev-parse develop)" = "$before" ] && grep -q "protect-push: refusing to send refs/heads/feature to develop" pushed.txt
-) && active=yes || active=no
+)
+probe=$?
 rm -rf "$scratch"
-if [ "$active" = yes ]; then
+if [ "$probe" -eq 2 ]; then
+    echo "protect-push: the probe could not set up its scratch push (see above); the hooks were not tested" >&2
+    exit 1
+elif [ "$probe" -eq 0 ]; then
     echo "protect-branches and protect-push: active for $(command -v git) ($(git --version))"
 else
     echo "protect-branches, protect-push: installed, but $(command -v git) ($(git --version)) did not run them; they need a git with config-defined hooks" >&2

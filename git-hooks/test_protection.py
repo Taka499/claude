@@ -643,6 +643,26 @@ class PushGuard(unittest.TestCase):
         self.feature()
         self.assertRefused(self.push("origin", "feat:develop"), self.root)
 
+    def test_a_bare_relative_destination_is_judged(self):
+        """Codex review, round 2: the destination itself given as `sibling.git`."""
+        subprocess.run(["git", "init", "-q", "--bare", os.path.join(self.repo.path, "sibling.git")], env=ENV, check=True)
+        self.assertEqual(self.push("sibling.git", "develop").returncode, 0)
+        self.feature()
+        result = self.push("sibling.git", "feat:develop")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("protect-push: refusing", result.stderr)
+
+    def test_local_paths_as_git_reads_them(self):
+        """Codex review, round 2: a slash before the colon, or a drive letter, is a path; a relative
+        `github.com/Taka499/...` path names no owner."""
+        self.feature()
+        line = f"refs/heads/feat {self.repo.tip('feat')} refs/heads/develop {self.root}"
+        for url in ("relative/path:local.git", "C:/repos/x.git"):
+            with self.subTest(url=url):
+                self.assertIn("protect-push: refusing", self.hook(line, url=url).stderr)
+        self.repo.git("remote", "set-url", "origin", "https://github.com/receptron/mulmoterminal.git")
+        self.assertEqual(self.hook(line, url="github.com/Taka499/local.git").returncode, 0)
+
     def test_a_plain_commit_on_develop(self):
         """Local develop can hold plain commits where its own hook did not run (Apple's git, the bypass)."""
         self.repo.commit("direct")
@@ -675,6 +695,15 @@ class PushGuard(unittest.TestCase):
                 result = self.hook(line)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("cannot read git's line", result.stderr)
+
+    def test_a_line_naming_develop_with_another_commit_refuses(self):
+        """Security review: a newline in a `:/` source can forge a line that names refs/heads/develop."""
+        self.feature()
+        result = self.hook(f"refs/heads/develop {self.repo.tip('feat')} refs/heads/develop {self.root}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("send a commit other than the local develop to develop", result.stderr)
+        created = self.hook(f"refs/heads/main {self.repo.tip('feat')} refs/heads/main {'0' * 40}")
+        self.assertIn("send a commit other than the local main to main", created.stderr)
 
     def test_a_push_by_url_to_the_users_repository_is_judged(self):
         """Security review: a clone whose remotes are all foreign, pushing by URL to the user's repository."""
