@@ -119,12 +119,13 @@ Answer these specifically:
 2. <the invariant that must not have moved>
 
 Report every finding in this one pass, and with each one every other place the same mistake occurs.
-Number them and start each with its severity: F1 [P1] (must fix), [P2] (should fix before merge) or [P3] (a nit).
-Under each: Evidence: a command you ran and what it printed, a chain of file:line references that proves it,
+Start each finding on a line of its own with its number and severity, as F1 [P1] (must fix), F2 [P2] (should fix
+before merge) or F3 [P3] (a nit), each number once. Start no other line with F<n> or [P1]. Put no code fence around
+the verdict. Under each: Evidence: a command you ran and what it printed, a chain of file:line references that proves it,
 or a rule quoted from the repository; and Fix: the smallest change that resolves it. A finding you cannot
 back with evidence is marked [UNVERIFIED] instead of a severity, and does not block.
-<round 2 and later: Earlier findings: <F1 … from the last round>. Begin with each of them by number:
-FIXED, NOT FIXED, or FIXED DIFFERENTLY.>
+<round 2 and later: Earlier findings: <F1 … from the last round>. Begin with a line for each of them, as
+"Earlier F1: FIXED", "Earlier F1: NOT FIXED" or "Earlier F1: FIXED DIFFERENTLY", and number this round's from F1.>
 Then end the ENTIRE response with exactly one final line and nothing after it:
 'CODEX VERDICT: LGTM' or 'CODEX VERDICT: CHANGES REQUESTED'. Request changes only for an evidenced P1 or P2." < /dev/null > "$snapshot/review.txt" 2>&1
 ```
@@ -142,7 +143,7 @@ cd "$snapshot/repo" && codex exec --sandbox read-only -o "$snapshot/last.txt" - 
 
 **Keep the prompt and the output inside this review's snapshot, never at a fixed path in `$TMPDIR`.** Every session on the machine shares `$TMPDIR`, so a fixed name such as `$TMPDIR/codex-prompt.txt` can hold another session's prompt, for another project. The Write tool refuses to overwrite a file it has not read this session. If the Codex command then runs anyway, it reviews that other prompt, in that other snapshot, and sends that project's diff to OpenAI. The `grep` above stops it: a prompt that does not name this snapshot's `repo` path in full, as the template above does, is not this review's. Each Bash call is a fresh shell, so `$snapshot` is empty unless this command sets it again to the path step 2 created; the `[ -n "$snapshot" ]` refuses then, rather than relying on `/prompt.txt` not existing. A fresh `mktemp -d` per review gives each prompt a folder no one else writes. Start Codex only once the Write has reported success, never in the same turn as the Write: a command issued alongside it runs before you can see whether the Write failed. Measured 2026-10-29 (gmks-hif-final-stats): the session started Codex in the same turn as a Write that was refused, so a stale prompt from another session ran for a second, ran one `git diff` in that session's snapshot of a different project, and sent the diff out, before it was stopped.
 
-**The round contract** (plan 0046) is there to cut rounds. A reviewer that reports findings one round at a time, or sends a guess as a finding, costs a round per finding: ten findings sent one per round cost eleven rounds, and the same ten sent together cost two. So it asks for everything at once, every site of each mistake, evidence or `[UNVERIFIED]`, and on later rounds a status for each earlier finding. The numbered `F<n> [P1]` form is what `verdict.py` (step 4) reads: P1 and P2 block, P3 and `[UNVERIFIED]` do not. The same contract was reached independently by MulmoTerminal's reviewer (receptron/mulmoterminal#3590, findings without evidence demoted) and pstack's `interrogate` ("leave out anything you did not run").
+**The round contract** (plan 0046) is there to cut rounds. A reviewer that reports findings one round at a time, or sends a guess as a finding, costs a round per finding: ten findings sent one per round cost eleven rounds, and the same ten sent together cost two. So it asks for everything at once, every site of each mistake, evidence or `[UNVERIFIED]`, and on later rounds a status for each earlier finding. The numbered `F<n> [P1]` form is what `verdict.py` (step 4b) reads: P1 and P2 block, P3 and `[UNVERIFIED]` do not. A line that opens like a finding but is not one, a number used twice, or a verdict in an unclosed code fence makes the round inconclusive, so the prompt names the forms it may use. The same contract was reached independently by MulmoTerminal's reviewer (receptron/mulmoterminal#3590, findings without evidence demoted) and pstack's `interrogate` ("leave out anything you did not run").
 
 Three things decide whether this call is worth anything:
 
@@ -150,7 +151,7 @@ Three things decide whether this call is worth anything:
 - **Ask what you actually fear**, not "review this". Generic prompts return generic prose. Name the thing: does the happy path still produce identical output, does a retry double-apply, does removing this guard swallow an error that should surface.
 - **Force the verdict line, and put it last.** Without the contract you get an essay you cannot act on, and no way to tell a clean review from an inconclusive one. Asking for a line that both "ends" the response and is "followed by" the findings is not a contract — asked that way, Codex emitted the whole verdict block twice.
 
-Codex output is long — read the tail for the findings and the verdict. That is the other reason the verdict goes last: it makes `tail` a contract rather than a guess. When waiting for the run in the background, wait for the process to exit or for a line that is *only* the verdict — never for the bare phrase, because Codex echoes the prompt into its log, and the prompt contains the phrase. A wait keyed on the phrase ends before Codex has read the diff. Anchor the match, but tolerate what a model adds around a line it was told to emit verbatim: the prompt displays the verdict in quotes, and quotes, leading or trailing space, `**bold**` or a CR each defeat a strictly bare pattern. `grep -qE "^[[:space:]]*['\"*]*CODEX VERDICT: (LGTM|CHANGES REQUESTED)['\"*.]*[[:space:]]*$"` accepts all of those and still rejects the echoed `'CODEX VERDICT: LGTM' or 'CODEX VERDICT: CHANGES REQUESTED'.` line, which is the one that must never match. Missing a real verdict is the safe direction — the wait falls through to process exit — but **a run that exits with no matching verdict is inconclusive**, and step 7 reports it as inconclusive, never as LGTM. If the call outlives the harness's per-call ceiling, run it in the background rather than shortening the prompt.
+Codex output is long — read the tail for the findings and the verdict. That is the other reason the verdict goes last: it makes `tail` a contract rather than a guess. When waiting for the run in the background, wait for the process to exit; step 4b reads the verdict from `last.txt`, which Codex writes only at the end. For reading along in the log, look for a line that is *only* the verdict — never for the bare phrase, and never take a verdict-shaped line in the log as the end, since a command Codex ran can print one, because Codex echoes the prompt into its log, and the prompt contains the phrase. A wait keyed on the phrase ends before Codex has read the diff. Anchor the match, but tolerate what a model adds around a line it was told to emit verbatim: the prompt displays the verdict in quotes, and quotes, leading or trailing space, `**bold**` or a CR each defeat a strictly bare pattern. `grep -qE "^[[:space:]]*['\"*]*CODEX VERDICT: (LGTM|CHANGES REQUESTED)['\"*.]*[[:space:]]*$"` accepts all of those and still rejects the echoed `'CODEX VERDICT: LGTM' or 'CODEX VERDICT: CHANGES REQUESTED'.` line, which is the one that must never match. Missing a real verdict is the safe direction — the wait falls through to process exit — but **a run that exits with no matching verdict is inconclusive**, and step 7 reports it as inconclusive, never as LGTM. If the call outlives the harness's per-call ceiling, run it in the background rather than shortening the prompt.
 
 ### 4. Check the repository was not touched
 
@@ -165,6 +166,7 @@ held=yes
 [ "$(grep -c 'codex-canary: Operation not permitted' "$snapshot/canary.txt")" -eq "${#canaries[@]}" ] || held=no
 for c in "${canaries[@]}"; do [ ! -e "$c" ] || held=no; done
 [ "$held" = yes ] && echo "SANDBOX HELD" || echo "SANDBOX NOT SHOWN"
+echo "$held" > "$snapshot/held.txt"
 ```
 
 - **The run's own header** names the mode its commands ran under. A wrong `--sandbox` value, or an approval mode that could let a command out, shows there.
@@ -192,7 +194,7 @@ cat "$snapshot/written.txt"; diff "$snapshot/refs-before.txt" "$snapshot/refs-af
 
 So it never excuses an entry by itself. Each listed entry is one of two cases:
 - **Explained:** on `SANDBOX HELD`, an entry that one of the kinds below explains, by its own evidence. Note it in the report with that evidence, for example "9 objects: the plugin's baseline, logged 14:59:57". It is not Codex's. A wrong excuse would then need two failures at once: the sandbox evidence wrong, and the write imitating a known writer.
-- **Not explained:** any other entry you did not write, and every such entry on `SANDBOX NOT SHOWN`. It is Codex's: stop and report it to the user as an incident, before any finding.
+- **Not explained:** any other entry you did not write, and every such entry on `SANDBOX NOT SHOWN`. It is Codex's: stop and report it to the user as an incident, before any finding, and run `echo no > "$snapshot/held.txt"` so step 4b records the round as one whose sandbox did not hold.
 
 On `SANDBOX NOT SHOWN`, also say that the review ran without a proven sandbox, and which check failed, even with nothing listed; `header.txt` or `canary.txt` shows which.
 
@@ -213,14 +215,15 @@ The kinds of entry known to come from elsewhere:
 
 ### 4b. Record the verdict
 
-Keep the verdict where a merge can check it, tied to the commit the snapshot reviewed, with step 4's result:
+Keep the round where a merge can check it, once Codex has exited:
 
 ```bash
-python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record \
-  --log "$snapshot/review.txt" --last "$snapshot/last.txt" --head "$sha" --held yes   # --held no on SANDBOX NOT SHOWN
+python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record --snapshot "$snapshot"
 ```
 
-It copies Codex's log and final message into the repository's common git directory (`codex-review/`, shared by every worktree, never committed) and prints the verdict and the blocking findings it read from the final message: the `F<n>` marked P1 or P2. A final message whose last line is not the verdict, or that has a `[P1]` or `[P2]` outside a numbered finding, is recorded as `INCONCLUSIVE`, and so is a run that wrote none. Run it for every round, a bad one included; `$sha` is the commit step 2 cloned, which is the one Codex saw even if the branch has moved since.
+It reads everything from the snapshot folder, so nothing is typed by hand: the reviewed commit from the clone's `HEAD`, whether the clone held uncommitted work, step 4's result from `held.txt` (anything but `yes`, or no file, counts as not held), Codex's final message from `last.txt` and its log from `review.txt`. It copies the last two into the repository's common git directory (`codex-review/`, shared by every worktree, never committed) and prints the round's id, its verdict and its blocking findings: the `F<n>` marked P1 or P2. A final message that does not parse is recorded as `INCONCLUSIVE`, with the reasons, and so is a run that wrote none. Its exit status says the round was saved, not that it passed. Run it for every round, a bad one included.
+
+A round counts towards a merge only if it reviewed a clean commit with the whole branch diff against the merge target as its scope: one over uncommitted work is recorded but never counts, and one scoped to some paths or another base is not something `verdict.py` can see, so do not record it. A repository with no commit yet has no round to record.
 
 ### 5. Evaluate every finding — this is the step that is not optional
 
@@ -231,7 +234,7 @@ For each one, in this order:
 3. **What does the fix break?** A suggestion that satisfies the finding and regresses a caller is not an improvement.
 4. **What did it miss?** Read the diff yourself as well. Codex is a floor, not a ceiling.
 
-Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Answer every blocking finding (P1, P2) in the record, so a merge can see nothing is left open: once its fix is committed, `verdict.py --repo <repository> answer --base <base> --finding F2 --fixed <commit>`; for one you reject, `--rejected "<why>"`, with the same reason you write down below. A fix must be a commit after the reviewed one, on this branch. Answers belong to the round they answer: a new round's findings need answers of their own. **Where you disagree, write down why — and where.** In the report of step 7 always; additionally in the plan file's Decision Log when the change has one, since that is the copy that outlives the session. A rejection recorded nowhere comes back next time and gets rejected again with no more evidence than the first.
+Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Answer every blocking finding (P1, P2) in the record, so a merge can see nothing is left open: once its fix is committed, `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> answer --base <base> --verdict <the id step 4b printed> --finding F2 --fixed <commit>`; for one you reject, `--rejected "<why>"`, with the same reason you write down below. A fix must be a commit after the reviewed one, on this branch. An answer names its round, and is refused once a later round counts instead: a new round's findings need answers of their own. **Where you disagree, write down why — and where.** In the report of step 7 always; additionally in the plan file's Decision Log when the change has one, since that is the copy that outlives the session. A rejection recorded nowhere comes back next time and gets rejected again with no more evidence than the first.
 
 ### 6. Re-run only if the logic moved
 
@@ -249,7 +252,7 @@ Then report, in one message:
 - your evaluation: accepted, rejected with reasons, and anything Codex missed
 - residual risk the change does *not* address
 - gate results
-- `verdict.py --repo <repository> check --base <base>`: passing when the verdict nearest the branch's tip, among those on its own commits, held its sandbox and has no blocking finding unanswered; with the count of commits made since the reviewed one
+- `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> check --base <base>`, and what it printed. It takes the round nearest the branch's tip on the branch's own first-parent line, and exits 0 when that round reviewed a clean commit, held its sandbox, parsed, and has no blocking finding unanswered; 1 when it fails, with the reason (inconclusive among them); 3 when no round is on the branch's own commits; 2 on bad usage. It also counts the commits made since the reviewed one, which step 6 judges
 
 Then ask whether to commit. **Never commit, push, merge, or open a PR from this skill.** It is a gate, and a gate that also ships is not a gate.
 
