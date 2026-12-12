@@ -57,12 +57,15 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/protect-branches.XXXXXX")
     [ "$(git rev-parse develop)" = "$before" ] && grep -q "protect-branches: refusing" refused.txt || exit 1
     # The push probe: a bare repository beside it as the remote, which counts as the user's own. develop goes
     # up as itself, then a feature branch sent to develop must be refused with this hook's message.
-    git init -q --bare ../remote.git && git remote add origin ../remote.git &&
-        git push -q origin develop 2> /dev/null || exit 1
+    # Push signing is switched off for the probe, as commit signing is above; a seed push that fails anyway
+    # prints why and fails the probe, rather than letting the refusal below be someone else's.
+    git init -q --bare ../remote.git && git remote add origin ../remote.git || exit 1
+    git -c push.gpgSign=false push -q origin develop 2> seeded.txt || { cat seeded.txt >&2; exit 1; }
     git switch -q -c feature &&
-        git -c user.name=p -c user.email=p@p -c commit.gpgSign=false commit -q --no-verify --allow-empty -m feature 2> /dev/null
-    git push -q origin feature:develop 2> pushed.txt || true
-    [ "$(git --git-dir=../remote.git rev-parse develop)" = "$before" ] && grep -q "protect-push: refusing" pushed.txt
+        git -c user.name=p -c user.email=p@p -c commit.gpgSign=false commit -q --no-verify --allow-empty -m feature &&
+        [ "$(git rev-parse feature)" != "$before" ] || exit 1
+    git -c push.gpgSign=false push -q origin feature:develop 2> pushed.txt || true
+    [ "$(git --git-dir=../remote.git rev-parse develop)" = "$before" ] && grep -q "protect-push: refusing to send refs/heads/feature to develop" pushed.txt
 ) && active=yes || active=no
 rm -rf "$scratch"
 if [ "$active" = yes ]; then

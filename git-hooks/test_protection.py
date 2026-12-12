@@ -512,6 +512,20 @@ class PushGuard(unittest.TestCase):
         self.repo.git("switch", "-q", "-c", name)
         self.repo.commit(f"work on {name}")
 
+    def merge_feature(self, repo: Repo | None = None, name: str = "feat") -> None:
+        """develop advanced the way the hooks expect: a merge commit of a feature branch."""
+        repo = repo or self.repo
+        repo.git("switch", "-q", "-c", name, "develop")
+        repo.commit(f"work on {name}")
+        repo.git("switch", "-q", "develop")
+        repo.git("merge", "-q", "--no-ff", "-m", f"merge {name}", name)
+
+    def hook(self, *lines: str, url: str | None = None) -> subprocess.CompletedProcess:
+        """The hook run directly, as git would, with the given lines on stdin."""
+        return subprocess.run(["sh", PUSH_HOOK, "origin", url or self.remote], cwd=self.repo.path, env=ENV,
+                              input="".join(line + "\n" for line in lines), capture_output=True, text=True,
+                              timeout=30, check=False)
+
     def assertRefused(self, result: subprocess.CompletedProcess, before: str, branch: str = "develop"):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("protect-push: refusing", result.stderr)
@@ -523,13 +537,13 @@ class PushGuard(unittest.TestCase):
         self.assertEqual(self.remote_tip(), self.root)
 
     def test_a_fast_forward_of_develop_from_develop(self):
-        self.repo.commit("next")
+        self.merge_feature()
         result = self.push("origin", "develop")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.remote_tip(), self.repo.tip("develop"))
 
     def test_head_to_develop_while_on_develop(self):
-        self.repo.commit("next")
+        self.merge_feature()
         result = self.push("origin", "HEAD:develop")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.remote_tip(), self.repo.tip("develop"))
@@ -576,27 +590,114 @@ class PushGuard(unittest.TestCase):
         self.assertIn("refusing to delete develop", result.stderr)
 
     def test_a_forced_rewind_of_develop(self):
-        self.repo.commit("next")
-        self.push("origin", "develop")
+        self.merge_feature()
+        self.assertEqual(self.push("origin", "develop").returncode, 0)
         pushed = self.remote_tip()
         self.repo.git("reset", "-q", "--hard", self.root)
         self.assertRefused(self.push("--force", "origin", "develop"), pushed)
 
     def test_a_plus_refspec_rewrite_of_develop(self):
-        self.repo.commit("next")
-        self.push("origin", "develop")
+        self.merge_feature()
+        self.assertEqual(self.push("origin", "develop").returncode, 0)
         pushed = self.remote_tip()
-        self.repo.git("commit", "-q", "--amend", "--allow-empty", "-m", "rewritten")
+        self.repo.git("commit", "-q", "--amend", "--allow-empty", "-m", "rewritten merge")
         self.assertRefused(self.push("origin", "+develop:develop"), pushed)
 
     def test_a_remote_tip_not_fetched_cannot_be_shown_a_fast_forward(self):
         other = Repo(os.path.join(self.temp.name, "other"))
         subprocess.run(["git", "clone", "-q", "-b", "develop", self.remote, other.path], env=ENV, check=True)
-        other.commit("elsewhere")
+        self.merge_feature(other, "elsewhere")
         other.git("push", "-q", "origin", "develop", env=self.env)
         theirs = self.remote_tip()
-        self.repo.commit("mine")
-        self.assertRefused(self.push("--force", "origin", "develop"), theirs)
+        self.merge_feature(name="mine")
+        self.assertNotEqual(self.repo.git("cat-file", "-e", theirs, check=False).returncode, 0)
+        result = self.push("--force", "origin", "develop")
+        self.assertRefused(result, theirs)
+        self.assertIn("fetch first", result.stderr)
+
+    def test_a_configured_push_refspec_mapping_a_feature_branch_to_develop(self):
+        self.feature()
+        self.repo.git("config", "remote.origin.push", "refs/heads/feat:refs/heads/develop")
+        self.assertRefused(self.push("origin"), self.root)
+
+    def test_at_sign_counts_as_head(self):
+        """git reports `@` to the hook as HEAD."""
+        self.feature()
+        self.assertRefused(self.push("origin", "@:develop"), self.root)
+        self.repo.git("switch", "-q", "develop")
+        self.merge_feature(name="second")
+        result = self.push("origin", "@:develop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_mirror_remote_takes_no_push(self):
+        """Codex review: a mirror's deletions of branches missing locally never reach the hook."""
+        self.repo.git("config", "remote.origin.mirror", "true")
+        result = self.push("origin")
+        self.assertRefused(result, self.root)
+        self.assertIn("configured as a mirror", result.stderr)
+
+    def test_a_bare_relative_path_remote_is_local(self):
+        """Codex review: `remote.git` with no ./ is a local path too."""
+        self.repo.git("remote", "set-url", "origin", "../remote.git")
+        self.repo.git("remote", "add", "sibling", "sibling.git")
+        self.feature()
+        self.assertRefused(self.push("origin", "feat:develop"), self.root)
+
+    def test_a_plain_commit_on_develop(self):
+        """Local develop can hold plain commits where its own hook did not run (Apple's git, the bypass)."""
+        self.repo.commit("direct")
+        self.assertRefused(self.push("origin", "develop"), self.root)
+
+    def test_a_merge_that_takes_the_old_tip_in_as_a_second_parent(self):
+        """Every new first-parent commit is a merge, but the remote tip is only a second parent:
+        `git revert -m 1` would no longer undo one merge."""
+        self.merge_feature()
+        self.assertEqual(self.push("origin", "develop").returncode, 0)
+        tip = self.remote_tip()
+        tree = self.repo.git("rev-parse", f"{tip}^{{tree}}").stdout.strip()
+        swallow = self.repo.git("commit-tree", tree, "-p", f"{tip}^1", "-p", tip, "-m", "swallow").stdout.strip()
+        self.repo.git("update-ref", "refs/heads/develop", swallow)
+        result = self.push("origin", "develop")
+        self.assertRefused(result, tip)
+        self.assertIn("replace the first-parent history of develop", result.stderr)
+
+    def test_a_source_with_a_space_in_it(self):
+        """Security review: `feat^{/work on}` puts a space in the local-ref field, shifting a left-to-right read."""
+        self.feature()
+        result = self.push("origin", "feat^{/work on}:refs/heads/develop")
+        self.assertRefused(result, self.root)
+        self.assertIn("refusing to send feat^{/work on} to develop", result.stderr)
+
+    def test_a_line_the_hook_cannot_read_refuses_the_push(self):
+        for line in ("refs/heads/develop abc refs/heads/develop def", "only three fields",
+                     f"refs/heads/develop {self.root} develop {self.root}"):
+            with self.subTest(line=line):
+                result = self.hook(line)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("cannot read git's line", result.stderr)
+
+    def test_a_push_by_url_to_the_users_repository_is_judged(self):
+        """Security review: a clone whose remotes are all foreign, pushing by URL to the user's repository."""
+        self.repo.git("remote", "set-url", "origin", "https://github.com/receptron/mulmoterminal.git")
+        self.feature()
+        line = f"refs/heads/feat {self.repo.tip('feat')} refs/heads/develop {self.root}"
+        self.assertEqual(self.hook(line, url="https://github.com/receptron/mulmoterminal.git").returncode, 0)
+        result = self.hook(line, url="https://github.com/Taka499/mulmoterminal.git")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("protect-push: refusing", result.stderr)
+
+    def test_a_sha256_repository_creates_develop_on_its_remote(self):
+        """Codex review: absent remote refs are 64 zeroes there, not 40."""
+        remote = os.path.join(self.temp.name, "remote256.git")
+        repo = Repo(os.path.join(self.temp.name, "repo256"))
+        subprocess.run(["git", "init", "-q", "--bare", "--object-format=sha256", remote], env=ENV, check=True)
+        subprocess.run(["git", "init", "-q", "-b", "develop", "--object-format=sha256", repo.path], env=ENV, check=True)
+        repo.commit("root")
+        repo.git("remote", "add", "origin", remote)
+        result = repo.git("push", "-q", "origin", "develop", check=False, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        deleted = repo.git("push", "-q", "origin", ":develop", check=False, env=self.env)
+        self.assertIn("refusing to delete develop", deleted.stderr)
 
     def test_main_and_master_are_guarded_too(self):
         for branch in ("main", "master"):
