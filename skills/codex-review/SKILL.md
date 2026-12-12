@@ -118,9 +118,15 @@ Answer these specifically:
 1. <the thing you actually fear about this change>
 2. <the invariant that must not have moved>
 
-List one bullet per finding, each with a severity. Then end the ENTIRE response with
-exactly one final line and nothing after it:
-'CODEX VERDICT: LGTM' or 'CODEX VERDICT: CHANGES REQUESTED'." < /dev/null > "$snapshot/review.txt" 2>&1
+Report every finding in this one pass, and with each one every other place the same mistake occurs.
+Number them and start each with its severity: F1 [P1] (must fix), [P2] (should fix before merge) or [P3] (a nit).
+Under each: Evidence: a command you ran and what it printed, a chain of file:line references that proves it,
+or a rule quoted from the repository; and Fix: the smallest change that resolves it. A finding you cannot
+back with evidence is marked [UNVERIFIED] instead of a severity, and does not block.
+<round 2 and later: Earlier findings: <F1 … from the last round>. Begin with each of them by number:
+FIXED, NOT FIXED, or FIXED DIFFERENTLY.>
+Then end the ENTIRE response with exactly one final line and nothing after it:
+'CODEX VERDICT: LGTM' or 'CODEX VERDICT: CHANGES REQUESTED'. Request changes only for an evidenced P1 or P2." < /dev/null > "$snapshot/review.txt" 2>&1
 ```
 
 Either form saves Codex's whole log to `"$snapshot/review.txt"`; step 4 reads the run's sandbox mode from its header.
@@ -135,6 +141,8 @@ cd "$snapshot/repo" && codex exec --sandbox read-only - < "$snapshot/prompt.txt"
 `-` makes `codex exec` read the prompt from stdin, so the `< /dev/null` rule above is satisfied by the file itself; the approval mode then comes from Codex's configuration, and step 4 reads the effective one from the run's header. Measured 2026-09-27 (gakumas-supportcards): the inline form was refused three times with "names git in a form too complex to verify", the stdin form ran to a verdict twice.
 
 **Keep the prompt and the output inside this review's snapshot, never at a fixed path in `$TMPDIR`.** Every session on the machine shares `$TMPDIR`, so a fixed name such as `$TMPDIR/codex-prompt.txt` can hold another session's prompt, for another project. The Write tool refuses to overwrite a file it has not read this session. If the Codex command then runs anyway, it reviews that other prompt, in that other snapshot, and sends that project's diff to OpenAI. The `grep` above stops it: a prompt that does not name this snapshot's `repo` path in full, as the template above does, is not this review's. Each Bash call is a fresh shell, so `$snapshot` is empty unless this command sets it again to the path step 2 created; the `[ -n "$snapshot" ]` refuses then, rather than relying on `/prompt.txt` not existing. A fresh `mktemp -d` per review gives each prompt a folder no one else writes. Start Codex only once the Write has reported success, never in the same turn as the Write: a command issued alongside it runs before you can see whether the Write failed. Measured 2026-10-29 (gmks-hif-final-stats): the session started Codex in the same turn as a Write that was refused, so a stale prompt from another session ran for a second, ran one `git diff` in that session's snapshot of a different project, and sent the diff out, before it was stopped.
+
+**The round contract** (plan 0046) is there to cut rounds. A reviewer that reports findings one round at a time, or sends a guess as a finding, costs a round per finding: ten findings sent one per round cost eleven rounds, and the same ten sent together cost two. So it asks for everything at once, every site of each mistake, evidence or `[UNVERIFIED]`, and on later rounds a status for each earlier finding. The numbered `F<n> [P1]` form is what `verdict.py` (step 4) reads: P1 and P2 block, P3 and `[UNVERIFIED]` do not. The same contract was reached independently by MulmoTerminal's reviewer (receptron/mulmoterminal#3590, findings without evidence demoted) and pstack's `interrogate` ("leave out anything you did not run").
 
 Three things decide whether this call is worth anything:
 
@@ -203,6 +211,17 @@ The kinds of entry known to come from elsewhere:
 
   (This repository, 2026-11-01, plugin 2.0.17.)
 
+### 4b. Record the verdict
+
+Keep the verdict where a merge can check it, tied to the commit the snapshot reviewed, with step 4's result:
+
+```bash
+python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record \
+  --log "$snapshot/review.txt" --head "$sha" --held yes   # --held no on SANDBOX NOT SHOWN
+```
+
+It copies Codex's log into the repository's common git directory (`codex-review/`, shared by every worktree, never committed) and prints the verdict and the blocking findings it read: the `F<n>` marked P1 or P2. A run with no verdict line is recorded as `INCONCLUSIVE`. Run it for every round, a bad one included; `$sha` is the commit step 2 cloned, which is the one Codex saw even if the branch has moved since.
+
 ### 5. Evaluate every finding — this is the step that is not optional
 
 For each one, in this order:
@@ -212,7 +231,7 @@ For each one, in this order:
 3. **What does the fix break?** A suggestion that satisfies the finding and regresses a caller is not an improvement.
 4. **What did it miss?** Read the diff yourself as well. Codex is a floor, not a ceiling.
 
-Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. **Where you disagree, write down why — and where.** In the report of step 7 always; additionally in the plan file's Decision Log when the change has one, since that is the copy that outlives the session. A rejection recorded nowhere comes back next time and gets rejected again with no more evidence than the first.
+Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Answer every blocking finding (P1, P2) in the record, so a merge can see nothing is left open: once its fix is committed, `verdict.py --repo <repository> answer --finding F2 --fixed <commit>`; for one you reject, `--rejected "<why>"`, with the same reason you write down below. A fix must be a commit after the reviewed one, on this branch. **Where you disagree, write down why — and where.** In the report of step 7 always; additionally in the plan file's Decision Log when the change has one, since that is the copy that outlives the session. A rejection recorded nowhere comes back next time and gets rejected again with no more evidence than the first.
 
 ### 6. Re-run only if the logic moved
 
@@ -230,6 +249,7 @@ Then report, in one message:
 - your evaluation: accepted, rejected with reasons, and anything Codex missed
 - residual risk the change does *not* address
 - gate results
+- `verdict.py --repo <repository> check`: passing when the newest verdict covering the branch is LGTM or has every blocking finding answered, with its count of commits made since the reviewed one
 
 Then ask whether to commit. **Never commit, push, merge, or open a PR from this skill.** It is a gate, and a gate that also ships is not a gate.
 
