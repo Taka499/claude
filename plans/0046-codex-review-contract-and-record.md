@@ -54,10 +54,12 @@ The `security-guidance` plugin, on the round-1 fixes (2026-12-12), three finding
 - F8, a verdict after a list marker, a dash or colon between number and severity: parsed.
 - F9 (nit): `--fixed ''` no longer ends in a traceback; `answer`'s status 3 and `check`'s exit status in the skill.
 
+Recording round 2 with this script marked it INCONCLUSIVE: Codex's evidence quoted nested fences in backtick spans of different lengths, which the span regex paired wrongly. Code spans are now paired as CommonMark pairs them (a run of n backticks closes on the next run of exactly n), and the round re-recorded.
+
 Rejected: F2's snapshot whose `HEAD` is moved after the run. It needs a deliberate change to the snapshot, which this gate does not defend against. Scoping a review to some paths or another base is not visible to the script, so the skill tells the session not to record such a round.
 
 ## Verification
 
-- `python3 -m unittest discover -s skills/codex-review`: all pass (40 for `verdict.py`, the header-check tests unchanged).
+- `python3 -m unittest discover -s skills/codex-review`: all pass (41 for `verdict.py`, the header-check tests unchanged).
 - Each check shown to matter by breaking it and watching its test fail (37 mutants): fences ignored, an unclosed fence allowed, the verdict found anywhere, repeated numbers allowed, malformed headers allowed, status lines not allowed, P3 blocking, side-branch rounds counting, the first-recorded round winning, the base left unresolved, uncommitted rounds counting, `held` read as truthy, the hash unchecked, the round id unchecked in `answer`, answers matched by commit, a blank rejection counting, a fix not re-checked, a fix before the review, an empty reason accepted, an LGTM beside a P1 passing, no-round sharing argparse's status; and from the plugin's round, the wider line openings, bare tags, findings inside fences, the CommonMark closing rule, `NOT FIXED` dropped; and from round 2, recorded order winning, no idempotence, held without its log, no seal check, a verdict before a fence, a repeated verdict, no list marker before a verdict, no dash separator, `F01` as a number. One mutant survived, harmlessly: with `--fixed ''`, the rejection branch's own guard already refuses it.
 - This branch's own review runs the new contract and records its verdict with `verdict.py`.

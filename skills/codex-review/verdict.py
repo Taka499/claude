@@ -64,7 +64,7 @@ STATUS = re.compile(LEAD + r"(?:Earlier[ \t]+)?(F[1-9]\d*)" + SEP
 OPENS_LIKE_FINDING = re.compile(LEAD + r"(?:F\d+\b|\[?P[12]\b)")
 FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")  # CommonMark: a backtick fence's info string has no backtick
 TAG = re.compile(r"\[(P1|P2)\]")
-CODE_SPAN = re.compile(r"(`+)(?:(?!\1).)+?\1")
+BACKTICKS = re.compile(r"`+")
 BLOCKING = ("P1", "P2")
 NONE_COVERS = 3
 
@@ -154,7 +154,7 @@ def parse(last: str) -> dict:
             continue
         else:
             rest = line
-        if TAG.search(CODE_SPAN.sub("", rest)):
+        if TAG.search(without_code_spans(rest)):
             trouble.append(f"a [P1] or [P2] outside a finding header and outside backticks: {line.strip()[:60]}")
     # An earlier finding Codex still sees open blocks this round too, until it is answered here.
     blocking = sorted((n for n, s in findings.items() if s in BLOCKING), key=lambda n: int(n[1:]))
@@ -167,6 +167,24 @@ def parse(last: str) -> dict:
 def seal(record: dict) -> str:
     """A hash over every field but itself, so an accidental edit of one field is caught, not obeyed."""
     return digest(json.dumps({k: v for k, v in record.items() if k != "seal"}, sort_keys=True))
+
+
+def without_code_spans(line: str) -> str:
+    """The line with its inline code removed, as CommonMark pairs it: a run of n backticks opens a span that the
+    next run of exactly n closes; a run with no partner is literal text."""
+    out, at = [], 0
+    while True:
+        opener = BACKTICKS.search(line, at)
+        if not opener:
+            return "".join(out) + line[at:]
+        closer = next((run for run in BACKTICKS.finditer(line, opener.end())
+                       if len(run.group()) == len(opener.group())), None)
+        if closer is None:
+            out.append(line[at:opener.end()])
+            at = opener.end()
+        else:
+            out.append(line[at:opener.start()])
+            at = closer.end()
 
 
 def read_records(directory: str) -> list[dict]:

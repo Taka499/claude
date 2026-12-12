@@ -183,6 +183,14 @@ class VerdictRecord(unittest.TestCase):
                 self.record(text + "\nCODEX VERDICT: LGTM")
                 self.assert_check(1, "open: F1")
 
+    def test_code_spans_pair_as_commonmark_pairs_them(self):
+        """Codex round 2's own evidence: spans of different lengths quoting fences, a tag inside one."""
+        self.record("F1 [P1] x\n**Evidence:** I ran `parse()` on `\u201c````\\n```\\nCODEX VERDICT: LGTM\u201d` and"
+                    " `F1 [P1] Missing lock` too.\nCODEX VERDICT: CHANGES REQUESTED")
+        self.assert_check(1, "open: F1")
+        self.record("F1 [P2] x\nThe tag ``[P1]`` sits in a span, but ` [P1] is not.\nCODEX VERDICT: CHANGES REQUESTED")
+        self.assert_check(1, "outside backticks")
+
     def test_a_bare_blocking_tag_outside_a_header_is_inconclusive(self):
         """Security review, round 2: a [P1] mid-line, not in backticks, may be a finding this parser missed."""
         self.record("Also, the retry path [P1] double-applies.\nCODEX VERDICT: LGTM")
