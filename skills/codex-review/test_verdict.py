@@ -11,6 +11,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VERDICT = os.path.join(HERE, "verdict.py")
+sys.path.insert(0, HERE)
+import verdict as verdict_module  # noqa: E402  (for seal(), to write test records the way verdict.py does)
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
            GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
@@ -68,7 +70,18 @@ class VerdictRecord(unittest.TestCase):
 
     def record(self, last: str | None, held: str | None = "yes", head: str | None = None,
                dirty: bool = False) -> subprocess.CompletedProcess:
-        """A snapshot folder as /codex-review steps 2 to 4 leave it, then record."""
+        return self.record_snapshot(self.snapshot(last, held, head, dirty))
+
+    def record_snapshot(self, snapshot: str) -> subprocess.CompletedProcess:
+        result = self.run_verdict("record", "--snapshot", snapshot)
+        found = re.search(r"recorded round (\S+):", result.stdout)
+        if found:
+            self.rounds.append(found.group(1))
+        return result
+
+    def snapshot(self, last: str | None, held: str | None = "yes", head: str | None = None,
+                 dirty: bool = False) -> str:
+        """A snapshot folder as /codex-review steps 2 to 4 leave it."""
         snapshot = tempfile.mkdtemp(dir=self.temp.name)
         clone = os.path.join(snapshot, "repo")
         subprocess.run(["git", "clone", "-q", self.repo, clone], env=ENV, check=True)
@@ -84,11 +97,18 @@ class VerdictRecord(unittest.TestCase):
         if held is not None:
             with open(os.path.join(snapshot, "held.txt"), "w") as handle:
                 handle.write(held + "\n")
-        result = self.run_verdict("record", "--snapshot", snapshot)
-        found = re.search(r"recorded round (\S+):", result.stdout)
-        if found:
-            self.rounds.append(found.group(1))
-        return result
+        return snapshot
+
+    def rewrite(self, records: list[dict]) -> None:
+        """Write verdicts.jsonl as verdict.py would, seals included, to test what check re-checks."""
+        with open(os.path.join(self.store(), "verdicts.jsonl"), "w") as handle:
+            for record in records:
+                record = {k: v for k, v in record.items() if k != "seal"}
+                handle.write(json.dumps(dict(record, seal=verdict_module.seal(record))) + "\n")
+
+    def records(self) -> list[dict]:
+        with open(os.path.join(self.store(), "verdicts.jsonl")) as handle:
+            return [json.loads(line) for line in handle]
 
     def answer(self, finding: str, *how: str, round_id: str | None = None) -> subprocess.CompletedProcess:
         return self.run_verdict("answer", "--verdict", round_id or self.rounds[-1], "--finding", finding, *how)
@@ -147,14 +167,40 @@ class VerdictRecord(unittest.TestCase):
     def test_ordinary_markdown_parses(self):
         """Codex round 1, F8: list markers, bold, a colon, CRLF, backticks, tags quoted in evidence."""
         self.record("1. **F1:** [P2] `a.py:3` the guard\r\n"
-                    "   Evidence: the log printed `F2 [P1] quoted` and [P1]\r\n"
+                    "   Evidence: the log printed `F2 [P1] quoted` and ``[P1]``\r\n"
                     "+ F3 [P3] nit\r\n"
                     "- **Earlier F9:** FIXED\r\n"
-                    "- F8: NOT FIXED\r\n"
+                    "- F8: FIXED DIFFERENTLY\r\n"
                     "`CODEX VERDICT: CHANGES REQUESTED`  \r\n")
         self.assert_check(1, "open: F1")
         self.answer("F1", "--rejected", "intended")
         self.assert_check(0, "every blocking finding answered (F1)")
+
+    def test_a_finding_as_a_heading_quote_or_table_cell_still_blocks(self):
+        """Security review, round 2: other Markdown openings must not hide a P1 before an LGTM."""
+        for text in ("### F1 [P1] x", "> F1 [P1] x", "| F1 [P1] | x |", "- [ ] F1 [P1] x"):
+            with self.subTest(text=text):
+                self.record(text + "\nCODEX VERDICT: LGTM")
+                self.assert_check(1, "open: F1")
+
+    def test_a_bare_blocking_tag_outside_a_header_is_inconclusive(self):
+        """Security review, round 2: a [P1] mid-line, not in backticks, may be a finding this parser missed."""
+        self.record("Also, the retry path [P1] double-applies.\nCODEX VERDICT: LGTM")
+        self.assert_check(1, "outside backticks")
+
+    def test_a_finding_inside_a_code_fence_is_inconclusive(self):
+        """Security review, round 2: a fence must not hide a finding, and closes only on a fence line."""
+        for text in ("```\nF1 [P1] hidden\n```", "````\n```x\nF1 [P1] hidden\n````"):
+            with self.subTest(text=text):
+                self.record(text + "\nCODEX VERDICT: LGTM")
+                self.assert_check(1, "inside a code fence")
+
+    def test_an_earlier_finding_not_fixed_blocks_until_answered(self):
+        """Security review, round 2: a NOT FIXED status was parsed and then dropped."""
+        self.record("Earlier F1: NOT FIXED\nEarlier F2: FIXED\nCODEX VERDICT: LGTM")
+        self.assert_check(1, "open: Earlier-F1")
+        self.answer("Earlier-F1", "--rejected", "rejected in round 1: intended")
+        self.assert_check(0)
 
     def test_lgtm_beside_a_blocking_finding_still_needs_its_answer(self):
         self.record("F1 [P1] `a.py:3` the guard is inverted\nCODEX VERDICT: LGTM")
@@ -254,36 +300,81 @@ class VerdictRecord(unittest.TestCase):
 
     def test_check_reads_the_kept_message_not_the_index_line(self):
         self.record(CHANGES)
-        path = os.path.join(self.store(), "verdicts.jsonl")
-        with open(path) as handle:
-            record = json.loads(handle.readline())
-        record["verdict"], record["blocking"] = "LGTM", []
-        with open(path, "w") as handle:
-            handle.write(json.dumps(record) + "\n")
+        record = self.records()[0]
+        self.rewrite([dict(record, verdict="LGTM", blocking=[])])
         self.assert_check(1, "open: F1, F4")
         with open(os.path.join(self.store(), record["last"]), "w") as handle:
             handle.write("CODEX VERDICT: LGTM\n")
         self.assert_check(1, "changed since it was recorded")
 
+    def test_an_edited_record_line_is_refused(self):
+        """Codex round 2, F6: one field flipped by hand, held false to true, is caught by the line's seal."""
+        self.record("CODEX VERDICT: LGTM", held="no")
+        path = os.path.join(self.store(), "verdicts.jsonl")
+        with open(path) as handle:
+            text = handle.read()
+        with open(path, "w") as handle:
+            handle.write(text.replace('"held": false', '"held": true'))
+        self.assert_check(1, "has changed since it was written")
+
     def test_check_rechecks_the_fields_it_relies_on(self):
         """Codex round 1, F9: a held flag that is not true, an empty rejection, a fix before the review."""
         self.record(CHANGES)
-        path = os.path.join(self.store(), "verdicts.jsonl")
-        with open(path) as handle:
-            record = json.loads(handle.readline())
+        record = self.records()[0]
         answers = [{"kind": "answer", "verdict": record["id"], "head": record["head"], "finding": "F1",
                     "rejected": " "},
                    {"kind": "answer", "verdict": record["id"], "head": record["head"], "finding": "F4",
                     "fixed": self.inherited}]
-        with open(path, "a") as handle:
-            for answer in answers:
-                handle.write(json.dumps(answer) + "\n")
+        self.rewrite([record, *answers])
         self.assert_check(1, "open: F1, F4")
-        record["held"] = "no"
-        record["verdict"] = "LGTM"
-        with open(path, "w") as handle:
-            handle.write(json.dumps(dict(record, held="yes")) + "\n")
+        self.rewrite([dict(record, held="yes")])
         self.assert_check(1, "sandbox")
+
+    def test_a_round_recorded_late_does_not_replace_a_newer_one(self):
+        """Codex round 2, F1: the round Codex ran last counts, whatever order they were recorded in."""
+        older = self.snapshot("CODEX VERDICT: LGTM")
+        os.utime(os.path.join(older, "last.txt"), (1_000_000_000, 1_000_000_000))
+        newer = self.snapshot(CHANGES)
+        self.record_snapshot(newer)
+        self.record_snapshot(older)
+        self.assert_check(1, "open: F1, F4")
+
+    def test_recording_the_same_snapshot_twice_is_a_no_op(self):
+        snapshot = self.snapshot("CODEX VERDICT: LGTM")
+        self.record_snapshot(snapshot)
+        self.assertIn("already recorded", self.record_snapshot(snapshot).stdout)
+        self.assertEqual(len(self.records()), 1)
+
+    def test_held_needs_the_log_it_was_read_from(self):
+        """Codex round 2, F5: a held.txt with no log beside it is not shown to hold."""
+        snapshot = self.snapshot("CODEX VERDICT: LGTM")
+        os.remove(os.path.join(snapshot, "review.txt"))
+        self.record_snapshot(snapshot)
+        self.assert_check(1, "sandbox")
+
+    def test_one_verdict_line_and_it_ends_the_message(self):
+        """Codex round 2, F4: a repeated verdict, or a fence after the verdict."""
+        for text in ("CODEX VERDICT: LGTM\nCODEX VERDICT: LGTM", "CODEX VERDICT: LGTM\n~~~\nnotes\n~~~"):
+            with self.subTest(text=text):
+                self.record(text)
+                self.assert_check(1, "inconclusive")
+
+    def test_more_finding_and_verdict_forms_parse(self):
+        """Codex round 2, F8: a verdict after a list marker, a dash or colon between number and severity."""
+        self.record("- **F1**: **[P1]** lock\nF2 \u2014 [P2] check\n- CODEX VERDICT: CHANGES REQUESTED")
+        self.assert_check(1, "open: F1, F2")
+
+    def test_a_padded_number_is_not_a_finding(self):
+        """Codex round 2, F3: F01 and F1 would be two findings sorted as one."""
+        self.record("F01 [P1] x\nCODEX VERDICT: LGTM")
+        self.assert_check(1, "opens like a finding")
+
+    def test_an_empty_fix_is_refused_without_a_traceback(self):
+        """Codex round 2, F9."""
+        self.record(CHANGES)
+        result = self.answer("F1", "--fixed", "")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_a_worktree_shares_the_record(self):
         self.record("CODEX VERDICT: LGTM")

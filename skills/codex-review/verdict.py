@@ -10,29 +10,33 @@
 `record` reads the snapshot folder of /codex-review step 2 to 4, not paths the caller names one by one:
 DIR/repo (the clone Codex read: its HEAD is the reviewed commit, and it must hold no uncommitted change),
 DIR/last.txt (Codex's final message, from `codex exec -o`), DIR/review.txt (its whole log) and DIR/held.txt
-(step 4's result; anything but `yes`, or no file, is a sandbox not shown to hold). It refuses a snapshot whose
+(step 4's result; anything but `yes`, no file, or no log beside it, is a sandbox not shown to hold). It refuses a snapshot whose
 repo has no commit. Its exit status says the round was saved, not that it passed.
 
 Everything lives in R's common git directory, under codex-review/, so every worktree of one repository shares it
 and nothing is committed: logs/<id>.last and logs/<id>.log, copies of the final message and the log, and
 verdicts.jsonl, one line per round and per answer. The verdict and findings are read from the final message,
 which Codex writes itself, never from the log, where command output could imitate them. `check` re-reads the
-kept message against its hash and re-checks every field it relies on. It resists honest mistakes and model
+kept message against its hash, refuses a verdicts.jsonl line whose seal (a hash over its fields) no longer
+matches, and re-checks every field it relies on. It resists honest mistakes and model
 output that imitates the format; it is not tamper-proof against a process that rewrites both files.
 
 Which round counts: the commits on REV's first-parent line that are not in BASE, nearest REV first; the first
-of them with a recorded round, and of its rounds the last recorded. A review on a branch merged in from the
+of them with a recorded round, and of its rounds the one Codex ran last (when it wrote last.txt). Recording the
+same snapshot twice is a no-op. A review on a branch merged in from the
 side does not count. `check` passes when that round's snapshot was a clean commit, its sandbox held, its final
 message parses, and every blocking finding (P1 or P2) has an answer: a commit after the reviewed one that REV
 still contains, or a non-blank reason. Commits made after the reviewed one are counted, not judged.
 
-The final message parses when, outside code fences (which must close): its last non-blank line is the verdict;
-every line that opens like a finding (`F3`, or `[P1]` / `[P2]` at the start, after any list marker) is a whole
-finding header `F3 [P1|P2|P3|UNVERIFIED]` or a status of an earlier round's finding (`F3: FIXED`); and no finding
-number repeats. Anything else is INCONCLUSIVE and does not pass.
+The final message parses when, outside code fences (which must close, and hold nothing that looks like a
+finding): its last non-blank line is the verdict; every line that opens like a finding (`F3`, or `[P1]` / `[P2]`,
+after any heading, quote, table, list or box marker) is a whole finding header `F3 [P1|P2|P3|UNVERIFIED]` or an
+earlier round's status (`Earlier F3: FIXED`); no number repeats; and every other `[P1]` or `[P2]` sits in backticks.
+Anything else is INCONCLUSIVE and does not pass. `Earlier F3: NOT FIXED` blocks as `Earlier-F3`, answered like a
+finding of this round.
 
 Exit status: 0 done or passing; 1 refused, or `check` failing, with the reason; 2 bad usage; 3 no round on REV's
-own commits. Plan 0046, issue #78.
+own commits (for `answer`, on HEAD's). Plan 0046, issue #78.
 """
 from __future__ import annotations
 
@@ -47,14 +51,20 @@ import subprocess
 import sys
 
 DECOR = r"[*_`'\"]*"
-LEAD = r"^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+)?" + DECOR
-VERDICT = re.compile(r"^[ \t]*" + DECOR + r"CODEX VERDICT: (LGTM|CHANGES REQUESTED)" + DECOR + r"\.?" + DECOR
+# What may open a line before a finding: indentation, a heading, a blockquote, a table cell, a list marker, a box.
+LEAD = (r"^[ \t]*(?:#{1,6}[ \t]+)?(?:>[ \t]*)*(?:\|[ \t]*)?(?:[-*+][ \t]+|\d+[.)][ \t]+)?(?:\[[ xX]\][ \t]+)?"
+        + DECOR)
+LIST = r"(?:[-*+][ \t]+|\d+[.)][ \t]+)?"
+SEP = DECOR + r"[ \t]*(?:[:\u2014\u2013-][ \t]*)?" + DECOR + r"[ \t]*" + DECOR  # F1 [P1], F1: [P1], F1 — [P1], **F1**: **[P1]**
+VERDICT = re.compile(r"^[ \t]*" + LIST + DECOR + r"CODEX VERDICT: (LGTM|CHANGES REQUESTED)" + DECOR + r"\.?" + DECOR
                      + r"[ \t]*$")
-HEADER = re.compile(LEAD + r"(F\d+)" + DECOR + r":?" + DECOR + r"[ \t]*" + DECOR + r"\[(P1|P2|P3|UNVERIFIED)\]")
-STATUS = re.compile(LEAD + r"(?:Earlier[ \t]+)?F\d+" + DECOR + r":?" + DECOR + r"[ \t]*" + DECOR
+HEADER = re.compile(LEAD + r"(F[1-9]\d*)" + SEP + r"\[(P1|P2|P3|UNVERIFIED)\]")  # F01 is not a number
+STATUS = re.compile(LEAD + r"(?:Earlier[ \t]+)?(F[1-9]\d*)" + SEP
                     + r"(FIXED DIFFERENTLY|NOT FIXED|FIXED)\b")
 OPENS_LIKE_FINDING = re.compile(LEAD + r"(?:F\d+\b|\[?P[12]\b)")
-FENCE = re.compile(r"^[ \t]*(```|~~~)")
+FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")  # CommonMark: a backtick fence's info string has no backtick
+TAG = re.compile(r"\[(P1|P2)\]")
+CODE_SPAN = re.compile(r"(`+)(?:(?!\1).)+?\1")
 BLOCKING = ("P1", "P2")
 NONE_COVERS = 3
 
@@ -98,37 +108,65 @@ def store(repo: str) -> str:
 
 
 def parse(last: str) -> dict:
-    """The verdict and findings of a round, read from its final message alone."""
-    lines, fence = [], None
+    """The verdict and findings of a round, read from its final message alone. Fails closed: anything that may
+    hide a blocking finding makes the round INCONCLUSIVE rather than clean."""
+    lines, trouble, fence = [], [], None
     for line in last.splitlines():
         line = line.rstrip("\r")
-        opened = FENCE.match(line)
-        if fence is None and opened:
+        if fence is not None:
+            if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*", line):
+                fence = None
+            elif HEADER.match(line) or OPENS_LIKE_FINDING.match(line) or TAG.search(line):
+                trouble.append(f"a finding inside a code fence: {line.strip()[:60]}")
+            continue
+        opened = FENCE_OPEN.match(line)
+        if opened and not (opened.group(1)[0] == "`" and "`" in opened.group(2)):
             fence = opened.group(1)
-        elif fence is not None and line.strip().startswith(fence):
-            fence = None
-        elif fence is None:
-            lines.append(line)
-    trouble = []
+            continue
+        lines.append(line)
     if fence is not None:
         trouble.append("a code fence never closes")
     body = [line for line in lines if line.strip()]
-    verdict = VERDICT.match(body[-1]) if body else None
+    raw = [line.rstrip("\r") for line in last.splitlines() if line.strip()]
+    verdict = VERDICT.match(body[-1]) if body and raw and raw[-1] == body[-1] else None
     if not verdict:
         trouble.append("its last line is not the verdict")
+    if any(VERDICT.match(line) for line in body[:-1]):
+        trouble.append("more than one verdict line")
     findings: dict[str, str] = {}
+    statuses: dict[str, str] = {}
     for line in body[:-1] if verdict else body:
-        header = HEADER.match(line)
+        header, status = HEADER.match(line), STATUS.match(line)
         if header:
             name, severity = header.groups()
             if name in findings:
                 trouble.append(f"{name} is used twice")
             findings[name] = severity
-        elif OPENS_LIKE_FINDING.match(line) and not STATUS.match(line):
+            rest = line[header.end():]
+        elif status:
+            name, state = status.groups()
+            if name in statuses:
+                trouble.append(f"earlier {name} is given twice")
+            statuses[name] = state
+            rest = line[status.end():]
+        elif OPENS_LIKE_FINDING.match(line):
             trouble.append(f"a line opens like a finding but is not one: {line.strip()[:60]}")
+            continue
+        else:
+            rest = line
+        if TAG.search(CODE_SPAN.sub("", rest)):
+            trouble.append(f"a [P1] or [P2] outside a finding header and outside backticks: {line.strip()[:60]}")
+    # An earlier finding Codex still sees open blocks this round too, until it is answered here.
     blocking = sorted((n for n, s in findings.items() if s in BLOCKING), key=lambda n: int(n[1:]))
+    blocking += sorted((f"Earlier-{n}" for n, state in statuses.items() if state == "NOT FIXED"),
+                       key=lambda n: int(n[len("Earlier-F"):]))
     return {"verdict": "INCONCLUSIVE" if trouble else verdict.group(1), "trouble": trouble,
             "findings": findings, "blocking": blocking}
+
+
+def seal(record: dict) -> str:
+    """A hash over every field but itself, so an accidental edit of one field is caught, not obeyed."""
+    return digest(json.dumps({k: v for k, v in record.items() if k != "seal"}, sort_keys=True))
 
 
 def read_records(directory: str) -> list[dict]:
@@ -145,6 +183,8 @@ def read_records(directory: str) -> list[dict]:
                     raise Refused(f"verdicts.jsonl line {number} is not JSON") from None
                 if not isinstance(record, dict) or record.get("kind") not in ("verdict", "answer"):
                     raise Refused(f"verdicts.jsonl line {number} is neither a round nor an answer")
+                if record.get("seal") != seal(record):
+                    raise Refused(f"verdicts.jsonl line {number} has changed since it was written")
                 records.append(record)
     return records
 
@@ -152,14 +192,16 @@ def read_records(directory: str) -> list[dict]:
 def append(directory: str, record: dict) -> None:
     os.makedirs(directory, exist_ok=True)
     with open(os.path.join(directory, "verdicts.jsonl"), "a") as handle:
-        handle.write(json.dumps(record, sort_keys=True) + "\n")
+        handle.write(json.dumps(dict(record, seal=seal(record)), sort_keys=True) + "\n")
 
 
 def covering(repo: str, records: list[dict], base: str, rev: str) -> dict | None:
-    """The round that counts for rev: on its first-parent line outside base, nearest rev, last recorded."""
+    """The round that counts for rev: on its first-parent line outside base, nearest rev, and of the rounds on
+    that commit the one Codex ran last (by when it wrote its final message), not the one recorded last."""
     rounds: dict[str, dict] = {}
     for record in records:
-        if record["kind"] == "verdict" and isinstance(record.get("head"), str):
+        if record["kind"] == "verdict" and isinstance(record.get("head"), str) \
+                and (record["head"] not in rounds or record.get("ran", 0) >= rounds[record["head"]].get("ran", 0)):
             rounds[record["head"]] = record
     for sha in git(repo, "rev-list", "--first-parent", f"{base}..{rev}").split():
         if sha in rounds:
@@ -176,25 +218,30 @@ def cmd_record(args: argparse.Namespace) -> int:
     clean = git(clone, "status", "--porcelain", "--untracked-files=all") == ""
     try:
         last = read(os.path.join(snapshot, "last.txt"))
+        ran = os.stat(os.path.join(snapshot, "last.txt")).st_mtime_ns
     except OSError:
-        last = ""  # Codex wrote no final message: the round is inconclusive, and recorded as such
+        last, ran = "", 0  # Codex wrote no final message: the round is inconclusive, and recorded as such
+    for earlier in read_records(directory):
+        if earlier["kind"] == "verdict" and earlier.get("snapshot") == snapshot and earlier.get("ran") == ran:
+            print(f"already recorded as round {earlier['id']}")
+            return 0
+    log = os.path.join(snapshot, "review.txt")
     try:
-        held = read(os.path.join(snapshot, "held.txt")).strip() == "yes"
+        held = read(os.path.join(snapshot, "held.txt")).strip() == "yes" and os.path.isfile(log)
     except OSError:
-        held = False
+        held = False  # no step 4 result, or no log whose header it read: not shown to hold
     result = parse(last)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     ident = f"{now}-{head[:12]}"
     logs = os.path.join(directory, "logs")
     os.makedirs(logs, exist_ok=True)
-    try:
-        shutil.copyfile(os.path.join(snapshot, "review.txt"), os.path.join(logs, f"{ident}.log"))
-    except OSError:
-        pass  # the log is for a reader; the verdict comes from the final message
+    if os.path.isfile(log):
+        shutil.copyfile(log, os.path.join(logs, f"{ident}.log"))
     with open(os.path.join(logs, f"{ident}.last"), "w", encoding="utf-8") as handle:
         handle.write(last)
     append(directory, {
-        "kind": "verdict", "id": ident, "time": now, "head": head, "clean": clean, "held": held,
+        "kind": "verdict", "id": ident, "time": now, "ran": ran, "snapshot": snapshot, "head": head,
+        "clean": clean, "held": held,
         "last": f"logs/{ident}.last", "last_sha256": digest(last),
         "verdict": result["verdict"], "blocking": result["blocking"],
     })
@@ -232,14 +279,14 @@ def cmd_answer(args: argparse.Namespace) -> int:
         print(f"{args.finding} is not a blocking finding of round {record['id']}"
               f" (blocking: {', '.join(blocking) or 'none'})", file=sys.stderr)
         return 1
-    if args.fixed:
+    if args.fixed is not None:
         fixed = commit(args.repo, args.fixed)
         if not fixes(args.repo, record["head"], fixed, head):
             print(f"{args.fixed} is not a commit on this branch after the reviewed {record['head'][:12]}",
                   file=sys.stderr)
             return 1
         answer = {"fixed": fixed}
-    elif args.rejected.strip():
+    elif (args.rejected or "").strip():
         answer = {"rejected": args.rejected.strip()}
     else:
         print("a rejection needs its reason", file=sys.stderr)
