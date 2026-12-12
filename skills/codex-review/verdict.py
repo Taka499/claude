@@ -9,7 +9,7 @@
 
 `record` reads the snapshot folder of /codex-review step 2 to 4, not paths the caller names one by one:
 DIR/repo (the clone Codex read: its HEAD is the reviewed commit, and it must hold no uncommitted change),
-DIR/last.txt (Codex's final message, from `codex exec -o`), DIR/review.txt (its whole log) and DIR/held.txt
+DIR/last.txt (Codex's final message, from `codex exec -o`, in the shape of review-schema.json), DIR/review.txt (its whole log) and DIR/held.txt
 (step 4's result; anything but `yes`, no file, or no log beside it, is a sandbox not shown to hold). It refuses a snapshot whose
 repo has no commit. Its exit status says the round was saved, not that it passed.
 
@@ -28,12 +28,11 @@ side does not count. `check` passes when that round's snapshot was a clean commi
 message parses, and every blocking finding (P1 or P2) has an answer: a commit after the reviewed one that REV
 still contains, or a non-blank reason. Commits made after the reviewed one are counted, not judged.
 
-The final message parses when, outside code fences (which must close, and hold nothing that looks like a
-finding): its last non-blank line is the verdict; every line that opens like a finding (`F3`, or `[P1]` / `[P2]`,
-after any heading, quote, table, list or box marker) is a whole finding header `F3 [P1|P2|P3|UNVERIFIED]` or an
-earlier round's status (`Earlier F3: FIXED`); no number repeats; and every other `[P1]` or `[P2]` sits in backticks.
-Anything else is INCONCLUSIVE and does not pass. `Earlier F3: NOT FIXED` blocks as `Earlier-F3`, answered like a
-finding of this round.
+The final message is JSON in the shape of review-schema.json, beside this file, which step 3 hands to
+`codex exec --output-schema`: earlier (each previous-round finding's status), findings (id F<n>, severity P1, P2,
+P3 or UNVERIFIED, title, evidence, fix) and verdict. It is checked again here, since a schema is a request to the
+model: any other shape, a repeated number, or an unknown value is INCONCLUSIVE and does not pass. A finding marked
+P1 or P2 blocks, and so does an earlier one marked NOT FIXED, as `Earlier-F3`, answered like a finding of this round.
 
 Exit status: 0 done or passing; 1 refused, or `check` failing, with the reason; 2 bad usage; 3 no round on REV's
 own commits (for `answer`, on HEAD's). Plan 0046, issue #78.
@@ -50,21 +49,10 @@ import shutil
 import subprocess
 import sys
 
-DECOR = r"[*_`'\"]*"
-# What may open a line before a finding: indentation, a heading, a blockquote, a table cell, a list marker, a box.
-LEAD = (r"^[ \t]*(?:#{1,6}[ \t]+)?(?:>[ \t]*)*(?:\|[ \t]*)?(?:[-*+][ \t]+|\d+[.)][ \t]+)?(?:\[[ xX]\][ \t]+)?"
-        + DECOR)
-LIST = r"(?:[-*+][ \t]+|\d+[.)][ \t]+)?"
-SEP = DECOR + r"[ \t]*(?:[:\u2014\u2013-][ \t]*)?" + DECOR + r"[ \t]*" + DECOR  # F1 [P1], F1: [P1], F1 — [P1], **F1**: **[P1]**
-VERDICT = re.compile(r"^[ \t]*" + LIST + DECOR + r"CODEX VERDICT: (LGTM|CHANGES REQUESTED)" + DECOR + r"\.?" + DECOR
-                     + r"[ \t]*$")
-HEADER = re.compile(LEAD + r"(F[1-9]\d*)" + SEP + r"\[(P1|P2|P3|UNVERIFIED)\]")  # F01 is not a number
-STATUS = re.compile(LEAD + r"(?:Earlier[ \t]+)?(F[1-9]\d*)" + SEP
-                    + r"(FIXED DIFFERENTLY|NOT FIXED|FIXED)\b")
-OPENS_LIKE_FINDING = re.compile(LEAD + r"(?:F\d+\b|\[?P[12]\b)")
-FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")  # CommonMark: a backtick fence's info string has no backtick
-TAG = re.compile(r"\[(P1|P2)\]")
-BACKTICKS = re.compile(r"`+")
+SEVERITIES = ("P1", "P2", "P3", "UNVERIFIED")
+STATES = ("FIXED", "NOT FIXED", "FIXED DIFFERENTLY")
+VERDICTS = ("LGTM", "CHANGES REQUESTED")
+FINDING_ID = re.compile(r"F[1-9][0-9]*")
 BLOCKING = ("P1", "P2")
 NONE_COVERS = 3
 
@@ -108,83 +96,54 @@ def store(repo: str) -> str:
 
 
 def parse(last: str) -> dict:
-    """The verdict and findings of a round, read from its final message alone. Fails closed: anything that may
-    hide a blocking finding makes the round INCONCLUSIVE rather than clean."""
-    lines, trouble, fence = [], [], None
-    for line in last.splitlines():
-        line = line.rstrip("\r")
-        if fence is not None:
-            if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*", line):
-                fence = None
-            elif HEADER.match(line) or OPENS_LIKE_FINDING.match(line) or TAG.search(line):
-                trouble.append(f"a finding inside a code fence: {line.strip()[:60]}")
-            continue
-        opened = FENCE_OPEN.match(line)
-        if opened and not (opened.group(1)[0] == "`" and "`" in opened.group(2)):
-            fence = opened.group(1)
-            continue
-        lines.append(line)
-    if fence is not None:
-        trouble.append("a code fence never closes")
-    body = [line for line in lines if line.strip()]
-    raw = [line.rstrip("\r") for line in last.splitlines() if line.strip()]
-    verdict = VERDICT.match(body[-1]) if body and raw and raw[-1] == body[-1] else None
-    if not verdict:
-        trouble.append("its last line is not the verdict")
-    if any(VERDICT.match(line) for line in body[:-1]):
-        trouble.append("more than one verdict line")
+    """The verdict and findings of a round, from its final message: JSON in the shape of review-schema.json, which
+    `codex exec --output-schema` asks Codex for. Checked again here, field by field, since the schema is a request
+    to the model; anything off makes the round INCONCLUSIVE."""
+    trouble: list[str] = []
     findings: dict[str, str] = {}
     statuses: dict[str, str] = {}
-    for line in body[:-1] if verdict else body:
-        header, status = HEADER.match(line), STATUS.match(line)
-        if header:
-            name, severity = header.groups()
-            if name in findings:
-                trouble.append(f"{name} is used twice")
-            findings[name] = severity
-            rest = line[header.end():]
-        elif status:
-            name, state = status.groups()
-            if name in statuses:
-                trouble.append(f"earlier {name} is given twice")
-            statuses[name] = state
-            rest = line[status.end():]
-        elif OPENS_LIKE_FINDING.match(line):
-            trouble.append(f"a line opens like a finding but is not one: {line.strip()[:60]}")
+    try:
+        data = json.loads(last)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        return {"verdict": "INCONCLUSIVE", "trouble": ["the final message is not a JSON object"],
+                "findings": findings, "blocking": []}
+    if set(data) != {"earlier", "findings", "verdict"}:
+        trouble.append(f"its fields are {sorted(data)}, not earlier, findings and verdict")
+    if data.get("verdict") not in VERDICTS:
+        trouble.append(f"its verdict is {data.get('verdict')!r}")
+    for key, fields, kind, into in (("findings", {"id", "severity", "title", "evidence", "fix"}, "severity",
+                                     findings),
+                                    ("earlier", {"id", "status"}, "status", statuses)):
+        items = data.get(key)
+        if not isinstance(items, list):
+            trouble.append(f"{key} is not a list")
             continue
-        else:
-            rest = line
-        if TAG.search(without_code_spans(rest)):
-            trouble.append(f"a [P1] or [P2] outside a finding header and outside backticks: {line.strip()[:60]}")
+        for item in items:
+            if not isinstance(item, dict) or set(item) != fields \
+                    or not all(isinstance(value, str) for value in item.values()):
+                trouble.append(f"an entry of {key} is not in the schema's shape: {str(item)[:60]}")
+                continue
+            if not FINDING_ID.fullmatch(item["id"]):
+                trouble.append(f"{item['id']!r} in {key} is not a finding number")
+            elif item[kind] not in (SEVERITIES if kind == "severity" else STATES):
+                trouble.append(f"{item['id']} in {key} has {kind} {item[kind]!r}")
+            elif item["id"] in into:
+                trouble.append(f"{item['id']} is used twice in {key}")
+            else:
+                into[item["id"]] = item[kind]
     # An earlier finding Codex still sees open blocks this round too, until it is answered here.
     blocking = sorted((n for n, s in findings.items() if s in BLOCKING), key=lambda n: int(n[1:]))
     blocking += sorted((f"Earlier-{n}" for n, state in statuses.items() if state == "NOT FIXED"),
                        key=lambda n: int(n[len("Earlier-F"):]))
-    return {"verdict": "INCONCLUSIVE" if trouble else verdict.group(1), "trouble": trouble,
+    return {"verdict": "INCONCLUSIVE" if trouble else data["verdict"], "trouble": trouble,
             "findings": findings, "blocking": blocking}
 
 
 def seal(record: dict) -> str:
     """A hash over every field but itself, so an accidental edit of one field is caught, not obeyed."""
     return digest(json.dumps({k: v for k, v in record.items() if k != "seal"}, sort_keys=True))
-
-
-def without_code_spans(line: str) -> str:
-    """The line with its inline code removed, as CommonMark pairs it: a run of n backticks opens a span that the
-    next run of exactly n closes; a run with no partner is literal text."""
-    out, at = [], 0
-    while True:
-        opener = BACKTICKS.search(line, at)
-        if not opener:
-            return "".join(out) + line[at:]
-        closer = next((run for run in BACKTICKS.finditer(line, opener.end())
-                       if len(run.group()) == len(opener.group())), None)
-        if closer is None:
-            out.append(line[at:opener.end()])
-            at = opener.end()
-        else:
-            out.append(line[at:opener.start()])
-            at = closer.end()
 
 
 def read_records(directory: str) -> list[dict]:

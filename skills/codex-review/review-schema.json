@@ -1,0 +1,38 @@
+{
+  "$comment": "The shape of Codex's final message for /codex-review (codex exec --output-schema). verdict.py checks it again on its own; plan 0046.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["earlier", "findings", "verdict"],
+  "properties": {
+    "earlier": {
+      "description": "Round 2 and later: one entry per finding of the previous round, by its number there. Empty in round 1.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "status"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^F[1-9][0-9]*$"},
+          "status": {"enum": ["FIXED", "NOT FIXED", "FIXED DIFFERENTLY"]}
+        }
+      }
+    },
+    "findings": {
+      "description": "Every finding of this round, numbered from F1, each number once.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "severity", "title", "evidence", "fix"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^F[1-9][0-9]*$"},
+          "severity": {"enum": ["P1", "P2", "P3", "UNVERIFIED"]},
+          "title": {"type": "string"},
+          "evidence": {"type": "string"},
+          "fix": {"type": "string"}
+        }
+      }
+    },
+    "verdict": {"enum": ["LGTM", "CHANGES REQUESTED"]}
+  }
+}
