@@ -223,11 +223,18 @@ def covering(repo: str, records: list[dict], base: str, rev: str) -> dict | None
     return rounds[0] if rounds else None
 
 
-def owed_after(repo: str, directory: str, records: list[dict], before: dict) -> tuple[list[str], int]:
+def counts_for(repo: str, record: dict, base: str) -> bool:
+    """A round can count for a merge into base: a clean commit, its sandbox held, its diff against what base contains."""
+    return record.get("clean") is True and record.get("held") is True and isinstance(record.get("base"), str) \
+        and is_ancestor(repo, record["base"], base)
+
+
+def owed_after(repo: str, directory: str, records: list[dict], before: dict, base: str) -> tuple[list[str], int]:
     """What the round after `before` owes, and the first number it may give a new finding.
 
     Owed: the blocking items a later round must give a status to. From `before`: what it owed itself and did not
-    mark FIXED or FIXED DIFFERENTLY (all of it, if `before` was inconclusive, dirty or not shown to hold, since such
+    mark FIXED or FIXED DIFFERENTLY (all of it, if `before` was inconclusive, or is a round `check` would not count:
+    dirty, not shown to hold, or against a base the merge target does not contain, since such
     a round settles nothing), any earlier item it marked NOT FIXED, and its own findings marked P1 or P2; less any
     the session rejected with a reason in `before`, each rejection clearing only its own kind. Fixes
     stay owed until a later round marks them FIXED, which is its check of the fix. Numbers run on across rounds, so
@@ -240,8 +247,8 @@ def owed_after(repo: str, directory: str, records: list[dict], before: dict) -> 
                         if str(r.get("finding", "")).startswith("Earlier-")}
     rejected_new = {r.get("finding") for r in answers if not str(r.get("finding", "")).startswith("Earlier-")}
     # Carried items: a round settles one only by marking it FIXED, and only if it was conclusive, reviewed a clean
-    # commit and held its sandbox. Any earlier item it marks NOT FIXED is owed again, owed before or not.
-    settles = result["verdict"] != "INCONCLUSIVE" and before.get("clean") is True and before.get("held") is True
+    # commit against a base the merge target contains and held its sandbox: the rounds `check` would count. Any earlier item it marks NOT FIXED is owed again, owed before or not.
+    settles = result["verdict"] != "INCONCLUSIVE" and counts_for(repo, before, base)
     carried = {name for name, state in result["earlier"].items() if state == "NOT FIXED"}
     if settles:
         carried |= {name for name in owed_before if result["earlier"].get(name) == "NOT FIXED"}
@@ -260,7 +267,7 @@ def cmd_owed(args: argparse.Namespace) -> int:
     base, head = commit(args.repo, args.base), commit(args.repo, "HEAD")
     records = read_records(directory)
     before = rounds_on_line(args.repo, records, base, head)
-    owed, first_number = owed_after(args.repo, directory, records, before[0]) if before else ([], 1)
+    owed, first_number = owed_after(args.repo, directory, records, before[0], base) if before else ([], 1)
     print(f"earlier: {', '.join(owed) or 'none'}")
     print(f"number new findings from F{first_number}")
     return 0
@@ -292,7 +299,7 @@ def cmd_record(args: argparse.Namespace) -> int:
     except OSError:
         held = False  # no step 4 result, or no log whose header it read: not shown to hold
     before = rounds_on_line(args.repo, records, base, head)
-    expected, first_number = owed_after(args.repo, directory, records, before[0]) if before else ([], 1)
+    expected, first_number = owed_after(args.repo, directory, records, before[0], base) if before else ([], 1)
     result = parse(last, expected, first_number)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     ident = f"{now}-{head[:12]}"

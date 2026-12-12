@@ -435,6 +435,20 @@ class VerdictRecord(unittest.TestCase):
                 self.assert_check(1, "leaves out ['F1']")
                 self.tearDown()
 
+    def test_a_round_against_another_base_settles_nothing(self):
+        """Security review, round 5: a round check would not count cannot clear a debt either."""
+        self.record(message("CHANGES REQUESTED", [finding(1, "P1")]))
+        self.git("branch", "main", "develop")
+        self.git("switch", "-q", "main")
+        self.commit("only on main")
+        self.git("switch", "-q", "feat")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.reviewed = self.git("rev-parse", "HEAD")
+        snapshot = self.snapshot(message("LGTM", earlier=[{"id": "F1", "status": "FIXED"}]))
+        self.run_verdict("record", "--snapshot", snapshot, "--base", "main")
+        self.record(LGTM)
+        self.assert_check(1, "leaves out ['F1']")
+
     def test_a_rejection_clears_only_its_own_kind(self):
         """Security review, round 4: in an inconclusive round, rejecting a new F2 must not clear a carried F2."""
         self.record(message("CHANGES REQUESTED", [finding(1, "P3"), finding(2, "P1")]))
