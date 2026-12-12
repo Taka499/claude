@@ -1,4 +1,4 @@
-"""Tests for the reference-transaction hook and its two installers. Run: python3 -m unittest discover -s git-hooks"""
+"""Tests for the reference-transaction and pre-push hooks and their installers. Run: python3 -m unittest discover -s git-hooks"""
 from __future__ import annotations
 
 import json
@@ -12,6 +12,7 @@ INSTALL = os.path.join(HERE, "protect-branches.sh")
 PROTECT_GITHUB = os.path.join(HERE, "protect-github.sh")
 INSTALL_GLOBAL = os.path.join(HERE, "install-global.sh")
 HOOK = os.path.join(HERE, "reference-transaction")
+PUSH_HOOK = os.path.join(HERE, "pre-push")
 
 # Real git, isolated from the machine's own configuration (a global core.hooksPath, signing, …).
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
@@ -391,6 +392,11 @@ class GlobalHook(unittest.TestCase):
         command = subprocess.run(["git", "config", "--global", "--get", "hook.protect-branches.command"], env=env,
                                  capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(command, installed)
+        installed_push = os.path.join(home, ".config", "git", "protect-push")
+        self.assertTrue(os.access(installed_push, os.X_OK))
+        push_command = subprocess.run(["git", "config", "--global", "--get", "hook.protect-push.command"], env=env,
+                                      capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(push_command, installed_push)
         check = subprocess.run(["sh", INSTALL_GLOBAL, "--check"], env=env, capture_output=True, text=True, timeout=60,
                                check=False)
         self.assertEqual(check.returncode, 0, check.stderr)
@@ -403,6 +409,17 @@ class GlobalHook(unittest.TestCase):
                    GIT_CONFIG_GLOBAL=os.path.join(home, ".gitconfig"))
         self.assertEqual(subprocess.run(["sh", INSTALL_GLOBAL], env=env, capture_output=True, check=False).returncode, 0)
         with open(os.path.join(home, ".config", "git", "protect-branches"), "a") as handle:
+            handle.write("# altered\n")
+        check = subprocess.run(["sh", INSTALL_GLOBAL, "--check"], env=env, capture_output=True, text=True, check=False)
+        self.assertNotEqual(check.returncode, 0)
+
+    def test_check_fails_when_the_installed_push_copy_was_changed(self):
+        home = os.path.join(self.temp.name, "home6")
+        os.makedirs(home)
+        env = dict(ENV, HOME=home, XDG_CONFIG_HOME=os.path.join(home, ".config"),
+                   GIT_CONFIG_GLOBAL=os.path.join(home, ".gitconfig"))
+        self.assertEqual(subprocess.run(["sh", INSTALL_GLOBAL], env=env, capture_output=True, check=False).returncode, 0)
+        with open(os.path.join(home, ".config", "git", "protect-push"), "a") as handle:
             handle.write("# altered\n")
         check = subprocess.run(["sh", INSTALL_GLOBAL, "--check"], env=env, capture_output=True, text=True, check=False)
         self.assertNotEqual(check.returncode, 0)
@@ -458,6 +475,141 @@ class GlobalHook(unittest.TestCase):
         check = subprocess.run(["sh", INSTALL_GLOBAL, "--check"], env=env, capture_output=True, text=True, timeout=60,
                                check=False)
         self.assertNotEqual(check.returncode, 0)
+
+
+@unittest.skipUnless(config_hooks_supported(), "this git does not run config-defined hooks")
+class PushGuard(unittest.TestCase):
+    """The pre-push hook, defined in global config: a remote main, master or develop takes only a fast-forward
+    from the local branch of the same name. Every remote here is a bare repository in a scratch directory."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        config = os.path.join(self.temp.name, "gitconfig")
+        with open(config, "w") as handle:
+            handle.write(f'[hook "protect-push"]\n\tevent = pre-push\n\tcommand = {PUSH_HOOK}\n')
+        self.env = {"GIT_CONFIG_GLOBAL": config}
+        self.remote = os.path.join(self.temp.name, "remote.git")
+        subprocess.run(["git", "init", "-q", "--bare", self.remote], env=ENV, check=True)
+        self.repo = Repo(os.path.join(self.temp.name, "repo"))
+        subprocess.run(["git", "init", "-q", "-b", "develop", self.repo.path], env=ENV, check=True)
+        self.repo.commit("root")
+        self.repo.git("remote", "add", "origin", self.remote)
+        self.push("origin", "develop")
+        self.root = self.repo.tip("develop")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def push(self, *args: str) -> subprocess.CompletedProcess:
+        return self.repo.git("push", "-q", *args, check=False, env=self.env)
+
+    def remote_tip(self, branch: str = "develop") -> str:
+        return subprocess.run(["git", "--git-dir", self.remote, "rev-parse", "-q", "--verify", f"refs/heads/{branch}"],
+                              env=ENV, capture_output=True, text=True, check=False).stdout.strip()
+
+    def feature(self, name: str = "feat") -> None:
+        """A feature branch one commit ahead of develop, so sending it to develop would be a fast-forward."""
+        self.repo.git("switch", "-q", "-c", name)
+        self.repo.commit(f"work on {name}")
+
+    def assertRefused(self, result: subprocess.CompletedProcess, before: str, branch: str = "develop"):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("protect-push: refusing", result.stderr)
+        self.assertEqual(self.remote_tip(branch), before)
+
+    # Allowed
+
+    def test_develop_goes_up_as_itself_when_new(self):
+        self.assertEqual(self.remote_tip(), self.root)
+
+    def test_a_fast_forward_of_develop_from_develop(self):
+        self.repo.commit("next")
+        result = self.push("origin", "develop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote_tip(), self.repo.tip("develop"))
+
+    def test_head_to_develop_while_on_develop(self):
+        self.repo.commit("next")
+        result = self.push("origin", "HEAD:develop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote_tip(), self.repo.tip("develop"))
+
+    def test_a_feature_branch_to_its_own_name(self):
+        self.feature()
+        result = self.push("origin", "feat")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote_tip("feat"), self.repo.tip("feat"))
+
+    def test_someone_elses_repository_is_left_alone(self):
+        self.repo.git("remote", "add", "upstream", "https://github.com/receptron/mulmoterminal.git")
+        self.feature()
+        result = self.push("origin", "feat:develop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote_tip(), self.repo.tip("feat"))
+
+    # Refused
+
+    def test_a_feature_branch_sent_to_develop(self):
+        self.feature()
+        self.assertRefused(self.push("origin", "feat:develop"), self.root)
+
+    def test_head_to_develop_while_on_a_feature_branch(self):
+        self.feature()
+        self.assertRefused(self.push("origin", "HEAD:develop"), self.root)
+
+    def test_an_upstream_that_maps_a_feature_branch_to_develop(self):
+        """A bare `git push` with push.default=upstream sends the branch where its upstream says."""
+        self.feature()
+        self.repo.git("fetch", "-q", "origin")
+        self.repo.git("branch", "-q", "--set-upstream-to", "origin/develop")
+        self.repo.git("config", "push.default", "upstream")
+        self.assertRefused(self.push(), self.root)
+
+    def test_a_tag_sent_to_develop(self):
+        self.feature()
+        self.repo.git("tag", "v1")
+        self.assertRefused(self.push("origin", "refs/tags/v1:refs/heads/develop"), self.root)
+
+    def test_deleting_develop(self):
+        result = self.push("origin", ":develop")
+        self.assertRefused(result, self.root)
+        self.assertIn("refusing to delete develop", result.stderr)
+
+    def test_a_forced_rewind_of_develop(self):
+        self.repo.commit("next")
+        self.push("origin", "develop")
+        pushed = self.remote_tip()
+        self.repo.git("reset", "-q", "--hard", self.root)
+        self.assertRefused(self.push("--force", "origin", "develop"), pushed)
+
+    def test_a_plus_refspec_rewrite_of_develop(self):
+        self.repo.commit("next")
+        self.push("origin", "develop")
+        pushed = self.remote_tip()
+        self.repo.git("commit", "-q", "--amend", "--allow-empty", "-m", "rewritten")
+        self.assertRefused(self.push("origin", "+develop:develop"), pushed)
+
+    def test_a_remote_tip_not_fetched_cannot_be_shown_a_fast_forward(self):
+        other = Repo(os.path.join(self.temp.name, "other"))
+        subprocess.run(["git", "clone", "-q", "-b", "develop", self.remote, other.path], env=ENV, check=True)
+        other.commit("elsewhere")
+        other.git("push", "-q", "origin", "develop", env=self.env)
+        theirs = self.remote_tip()
+        self.repo.commit("mine")
+        self.assertRefused(self.push("--force", "origin", "develop"), theirs)
+
+    def test_main_and_master_are_guarded_too(self):
+        for branch in ("main", "master"):
+            with self.subTest(branch=branch):
+                self.feature(f"f-{branch}")
+                self.assertRefused(self.push("origin", f"f-{branch}:{branch}"), "", branch)
+
+    def test_the_users_github_remote_makes_it_the_users_repository(self):
+        """Owner scope: a foreign remote would leave it alone, but one remote on Taka499 brings it back."""
+        self.repo.git("remote", "add", "upstream", "https://github.com/receptron/mulmoterminal.git")
+        self.repo.git("remote", "add", "fork", "git@github.com:Taka499/mulmoterminal.git")
+        self.feature()
+        self.assertRefused(self.push("origin", "feat:develop"), self.root)
 
 
 class Installer(unittest.TestCase):

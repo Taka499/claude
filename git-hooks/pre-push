@@ -1,0 +1,89 @@
+#!/bin/sh
+# protect-push: Taka499/claude — git's pre-push hook guarding main, master and develop on the remote.
+#
+# A push may update a remote main, master or develop only with a fast-forward from the local branch of the
+# same name. Refused:
+#   - deleting the remote branch;
+#   - sending any other ref to it: a feature branch (`git push origin feat:develop`, or a configured
+#     refspec or upstream that maps the feature branch there), a tag, a commit named by hash;
+#   - a push that is not a fast-forward of what the remote holds (`--force`, `+refspec`, `--mirror`);
+#   - a push whose remote tip is not in the local repository, since the fast-forward cannot be shown (fetch first).
+# `HEAD:develop` counts as develop only while HEAD is develop.
+#
+# Why the same local branch: the reference-transaction hook (beside this file) keeps local main, master and
+# develop merge-only, so what they hold went in by merge. Sending another ref would skip that check.
+# Git runs this for every push, however the command was spelled, after it has read the remote's refs and
+# before it sends anything; a non-zero exit refuses the whole push. Two things skip it: `git push --no-verify`,
+# and the user's own bypass, git -c core.hooksPath=/dev/null <command>.
+#
+# Installed once per machine by git-hooks/install-global.sh in the Taka499/claude repository, as a hook
+# defined in ~/.gitconfig (git 2.56 runs it; Apple's git 2.50 ignores config-defined hooks).
+
+zero=0000000000000000000000000000000000000000
+
+# Judge the real commits, as the reference-transaction hook does: replacement objects and graft files can
+# make a rewrite look like a fast-forward, and the commit-graph cache answers ancestry questions on its own.
+GIT_NO_REPLACE_OBJECTS=1
+GIT_GRAFT_FILE=/dev/null
+export GIT_NO_REPLACE_OBJECTS GIT_GRAFT_FILE
+git() { command git -c core.commitGraph=false -c advice.graftFileDeprecated=false "$@"; }
+
+# Only the user's own repositories, read the same way as the reference-transaction hook: some remote's fetch
+# or push URL is on github.com with the owner Taka499 or tia-tools. A repository whose remotes are all local
+# paths (a bare repository on this machine) counts as the user's too. Elsewhere, leave the push alone.
+remotes=$(command git remote -v 2>/dev/null | awk '{print $2}')
+owners=$(printf '%s\n' "$remotes" | tr '[:upper:]' '[:lower:]' |
+    sed -nE 's#^([a-z0-9+.-]+://)?([^@/]*@)?(www\.)?github\.com(:[0-9]+)?[:/]+([^/]+)/.*#\5#p')
+case " $(printf '%s ' $owners) " in
+    *" taka499 "* | *" tia-tools "*) ;;
+    *)
+        own=yes
+        for url in $remotes; do
+            case "$url" in
+                /* | ./* | ../* | file://*) ;;
+                *) own=no ;;
+            esac
+        done
+        [ "$own" = yes ] || { cat > /dev/null; exit 0; }
+        ;;
+esac
+
+status=0
+refuse() {
+    echo "protect-push: refusing to $2 ${1#refs/heads/} on $remote: ${3:-a remote main, master or develop takes only a fast-forward from the local branch of the same name}" >&2
+    status=1
+}
+remote=${1:-the remote}
+
+while read -r local_ref local_oid remote_ref remote_oid; do
+    case "$remote_ref" in
+        refs/heads/*) ;;
+        *) continue ;;
+    esac
+    name=${remote_ref#refs/heads/}
+    case "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" in
+        main | master | develop) ;;
+        *) continue ;;
+    esac
+    if [ "$local_oid" = "$zero" ]; then
+        refuse "$remote_ref" "delete"
+        continue
+    fi
+    if [ "$local_ref" = HEAD ]; then
+        local_ref=$(git symbolic-ref -q HEAD) || local_ref=HEAD
+    fi
+    if [ "$local_ref" != "refs/heads/$name" ]; then
+        refuse "$remote_ref" "send $local_ref to"
+        continue
+    fi
+    [ "$remote_oid" = "$zero" ] && continue
+    if ! git cat-file -e "$remote_oid^{commit}" 2>/dev/null; then
+        refuse "$remote_ref" "update" "its remote tip is not in this repository, so no fast-forward can be shown; fetch first"
+        continue
+    fi
+    if ! git merge-base --is-ancestor "$remote_oid" "$local_oid"; then
+        refuse "$remote_ref" "rewind or rewrite"
+    fi
+done
+
+exit "$status"
