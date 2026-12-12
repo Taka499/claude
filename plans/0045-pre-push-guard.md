@@ -18,13 +18,13 @@ For each ref a push would update, where the remote ref is `refs/heads/main`, `ma
 
 Also refused: any push to a remote configured as a mirror (`remote.<name>.mirror`), because a mirror deletes remote branches missing locally and git leaves those deletions out of the hook's input; and a line from git the hook cannot read. Lines are read from the right, since the local ref is the source as spelled and may hold spaces (`feat^{/work on}:develop`).
 
-Scope: the user's own repositories, read as the `reference-transaction` hook reads them (a URL on `github.com` with the owner `Taka499` or `tia-tools`), with the push's destination URL counted beside the remotes. A local path is read as git reads one (`file://`, or no scheme and no colon, a slash before the first colon, or a drive letter), and only a network URL can name a GitHub owner. A repository whose remotes and destination are all local paths counts as the user's too; the installer's probe and the tests use one. Replacement objects, graft files and the commit-graph cache are switched off for the ancestry checks, as in the other hook.
+Scope: the user's own repositories, read as the `reference-transaction` hook reads them (a URL on `github.com` with the owner `Taka499` or `tia-tools`), with the push's destination URL counted beside the remotes. A local path is read as git on macOS reads one (`file://`, or no scheme and no colon or a slash before the first colon; a drive letter is host `C`), and only a network URL can name a GitHub owner. A repository whose remotes and destination are all local paths counts as the user's too; the installer's probe and the tests use one. Replacement objects, graft files and the commit-graph cache are switched off for the ancestry checks, as in the other hook.
 
 ## Changes
 
 - `git-hooks/pre-push`: the hook.
 - `git-hooks/install-global.sh`: installs it as `~/.config/git/protect-push`, defined in `~/.gitconfig` with the event `pre-push`; `--check` also confirms its copy and event, and probes it: a seed push of `develop` to a scratch bare remote (push signing off, its error printed if it fails), a feature commit that must exist, then `feature:develop` refused with this hook's own message.
-- `git-hooks/test_protection.py`: `PushGuard` (28 cases) and one more installer test.
+- `git-hooks/test_protection.py`: `PushGuard` (30 cases) and two more installer tests.
 - `CLAUDE.md` § Git Operations: a third guard. `README.md` § Layout, `git-hooks/`.
 
 ## What it does not stop
@@ -47,8 +47,10 @@ Scope: the user's own repositories, read as the `reference-transaction` hook rea
 
 `/codex-review` round 2 (2026-12-12): CHANGES REQUESTED; round-1 fixes confirmed. Accepted: local paths classified as git reads them, with no owner read from a local path; the probe clears inherited push options and reports a setup failure as such; tests for a bare relative destination and the path forms; docs on the mirror gap, object-name widths and `core.hooksPath`. Answered: filesystem aliases on the receiver (above); the probe's matching of another program's exact message (round 1).
 
+`/codex-review` round 3 (2026-12-12): CHANGES REQUESTED. Accepted: `git remote -v` rows annotated `[blob:none]` (partial clones) parsed, rows without a URL dropped; the local tip read with `show-ref --verify`, an exact ref, unpeeled; drive letters not local on macOS; the installer's probe status captured so `set -e` cannot end the script before its report and cleanup; the bypass sentence in `CLAUDE.md`. Tried and reverted: `symbolic-ref --no-recurse` for `HEAD`, since a `HEAD` → `develop` → feature chain is refused either way (test kept).
+
 ## Verification
 
-- `python3 -m unittest discover -s git-hooks`: 78 tests pass.
-- Each guard shown to matter by breaking it and watching its test fail: the hook disabled, the same-branch check, the ancestry check, the first-parent check, the merge-only check, the deletion check (by its message), `HEAD` resolution, the right-to-left read, the unreadable-line refusal, the destination in scope, the owner scope, bare relative paths, the mirror refusal, 64-zero object names, the local-tip check, the local-path classifier and owners read only from network URLs; in the installer, the push copy unchecked and the push hook uninstalled.
+- `python3 -m unittest discover -s git-hooks`: 81 tests pass.
+- Each guard shown to matter by breaking it and watching its test fail: the hook disabled, the same-branch check, the ancestry check, the first-parent check, the merge-only check, the deletion check (by its message), `HEAD` resolution, the right-to-left read, the unreadable-line refusal, the destination in scope, the owner scope, bare relative paths, the mirror refusal, 64-zero object names, the local-tip check, the local-path classifier and owners read only from network URLs, the partial-clone row, drive letters; in the installer, the push copy unchecked, the push hook uninstalled, the probe's status under `set -e`.
 - After merge, the user runs `git-hooks/install-global.sh` outside any sandbox; it prints `protect-branches and protect-push: active`.
