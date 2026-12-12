@@ -109,7 +109,7 @@ touch "$snapshot/started" || exit 1
 ### 3. Run Codex
 
 ```bash
-cd "$snapshot/repo" && codex exec --sandbox read-only -c 'approval_policy="never"' "Review ONLY the change described below in this repository (<the full path of "$snapshot/repo">).
+cd "$snapshot/repo" && codex exec --sandbox read-only -c 'approval_policy="never"' -o "$snapshot/last.txt" "Review ONLY the change described below in this repository (<the full path of "$snapshot/repo">).
 Run \`git diff <paths>\` to see it and read surrounding files for context. Do NOT modify anything, and do not commit.
 
 INTENT: <what this change is for, and what must stay true after it>
@@ -129,13 +129,13 @@ Then end the ENTIRE response with exactly one final line and nothing after it:
 'CODEX VERDICT: LGTM' or 'CODEX VERDICT: CHANGES REQUESTED'. Request changes only for an evidenced P1 or P2." < /dev/null > "$snapshot/review.txt" 2>&1
 ```
 
-Either form saves Codex's whole log to `"$snapshot/review.txt"`; step 4 reads the run's sandbox mode from its header.
+Either form saves Codex's whole log to `"$snapshot/review.txt"`; step 4 reads the run's sandbox mode from its header. `-o` (`--output-last-message`) writes Codex's final message alone to `"$snapshot/last.txt"`; step 4b reads the verdict and findings from that file, where no command output can imitate them.
 
 **In a worktree-isolated session (EnterWorktree), feed the prompt through a file on stdin.** The harness there refuses any shell command whose quoted text mentions `git` — and this prompt does, in `git diff` — and the `-c 'approval_policy="never"'` flag trips the same check. Write the prompt to `"$snapshot/prompt.txt"` with the Write tool and run
 
 ```bash
 [ -n "$snapshot" ] && grep -qF "$snapshot/repo" "$snapshot/prompt.txt" || { echo "the prompt does not name this snapshot"; exit 1; }
-cd "$snapshot/repo" && codex exec --sandbox read-only - < "$snapshot/prompt.txt" > "$snapshot/review.txt" 2>&1
+cd "$snapshot/repo" && codex exec --sandbox read-only -o "$snapshot/last.txt" - < "$snapshot/prompt.txt" > "$snapshot/review.txt" 2>&1
 ```
 
 `-` makes `codex exec` read the prompt from stdin, so the `< /dev/null` rule above is satisfied by the file itself; the approval mode then comes from Codex's configuration, and step 4 reads the effective one from the run's header. Measured 2026-09-27 (gakumas-supportcards): the inline form was refused three times with "names git in a form too complex to verify", the stdin form ran to a verdict twice.
@@ -217,10 +217,10 @@ Keep the verdict where a merge can check it, tied to the commit the snapshot rev
 
 ```bash
 python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record \
-  --log "$snapshot/review.txt" --head "$sha" --held yes   # --held no on SANDBOX NOT SHOWN
+  --log "$snapshot/review.txt" --last "$snapshot/last.txt" --head "$sha" --held yes   # --held no on SANDBOX NOT SHOWN
 ```
 
-It copies Codex's log into the repository's common git directory (`codex-review/`, shared by every worktree, never committed) and prints the verdict and the blocking findings it read: the `F<n>` marked P1 or P2. A run with no verdict line is recorded as `INCONCLUSIVE`. Run it for every round, a bad one included; `$sha` is the commit step 2 cloned, which is the one Codex saw even if the branch has moved since.
+It copies Codex's log and final message into the repository's common git directory (`codex-review/`, shared by every worktree, never committed) and prints the verdict and the blocking findings it read from the final message: the `F<n>` marked P1 or P2. A final message whose last line is not the verdict, or that has a `[P1]` or `[P2]` outside a numbered finding, is recorded as `INCONCLUSIVE`, and so is a run that wrote none. Run it for every round, a bad one included; `$sha` is the commit step 2 cloned, which is the one Codex saw even if the branch has moved since.
 
 ### 5. Evaluate every finding — this is the step that is not optional
 
@@ -231,7 +231,7 @@ For each one, in this order:
 3. **What does the fix break?** A suggestion that satisfies the finding and regresses a caller is not an improvement.
 4. **What did it miss?** Read the diff yourself as well. Codex is a floor, not a ceiling.
 
-Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Answer every blocking finding (P1, P2) in the record, so a merge can see nothing is left open: once its fix is committed, `verdict.py --repo <repository> answer --finding F2 --fixed <commit>`; for one you reject, `--rejected "<why>"`, with the same reason you write down below. A fix must be a commit after the reviewed one, on this branch. **Where you disagree, write down why — and where.** In the report of step 7 always; additionally in the plan file's Decision Log when the change has one, since that is the copy that outlives the session. A rejection recorded nowhere comes back next time and gets rejected again with no more evidence than the first.
+Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Answer every blocking finding (P1, P2) in the record, so a merge can see nothing is left open: once its fix is committed, `verdict.py --repo <repository> answer --base <base> --finding F2 --fixed <commit>`; for one you reject, `--rejected "<why>"`, with the same reason you write down below. A fix must be a commit after the reviewed one, on this branch. Answers belong to the round they answer: a new round's findings need answers of their own. **Where you disagree, write down why — and where.** In the report of step 7 always; additionally in the plan file's Decision Log when the change has one, since that is the copy that outlives the session. A rejection recorded nowhere comes back next time and gets rejected again with no more evidence than the first.
 
 ### 6. Re-run only if the logic moved
 
@@ -249,7 +249,7 @@ Then report, in one message:
 - your evaluation: accepted, rejected with reasons, and anything Codex missed
 - residual risk the change does *not* address
 - gate results
-- `verdict.py --repo <repository> check`: passing when the newest verdict covering the branch is LGTM or has every blocking finding answered, with its count of commits made since the reviewed one
+- `verdict.py --repo <repository> check --base <base>`: passing when the verdict nearest the branch's tip, among those on its own commits, held its sandbox and has no blocking finding unanswered; with the count of commits made since the reviewed one
 
 Then ask whether to commit. **Never commit, push, merge, or open a PR from this skill.** It is a gate, and a gate that also ships is not a gate.
 
