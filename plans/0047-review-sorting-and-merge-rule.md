@@ -117,6 +117,15 @@ Codex round 2, on `3939d84`, reading only what changed since: F2 and F5 fixed; F
 - **Rejected:** what was left of F1 (a record no released version could have made) and of F7 (a separate push URL set on
   purpose). F13, a job for a closed issue: an issue stays open until its branch merges.
 
+Codex round 3, on `55d4d7e`: F12 fixed; F6, F8 and F9 not wholly; one new.
+
+- **Fixed:** F8, every file a known runner reads is guarded, `GNUmakefile` too.
+- **Rejected:** what was left of F6: an approval names the branch's commit, not where `develop` stands, or each other
+  merge would ask again. Of F9: the moment between two git commands. F14: a folder given to the gate is what it checks,
+  and guarding it would ask for every new test.
+
+The last round and what `check` printed are in the pull request.
+
 ## Verification
 
 Each refusal and each row of the table has a test that fails when its guard is removed. Plan 0046's histories of wrong
