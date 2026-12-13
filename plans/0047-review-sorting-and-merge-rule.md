@@ -92,4 +92,8 @@ This branch is reviewed under its own rule: the bar is the Design above.
 ## Verification
 
 Each refusal and each row of the table has a test that fails when its guard is removed. Plan 0046's histories of wrong
-passes stay as tests, except those that asserted a rule this plan replaces, which are named in the commit.
+passes stay as tests, except that each round is asked about every fix again, which this plan replaces.
+
+Done on 2026-12-14: 69 guards removed or inverted, one at a time, 44 in `verdict.py` and 25 in `merge.py`. Nine changes
+passed unseen at first. Six showed a missing test, now there. Three showed a condition that could never matter, now
+removed: two checks of the rounds behind the newest one, and a second guard against a word on a settled finding.
