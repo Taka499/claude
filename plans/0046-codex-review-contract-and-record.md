@@ -12,12 +12,12 @@ Two things plan 0044 needs from `/codex-review`:
 ## Changes
 
 - `skills/codex-review/SKILL.md`: step 2 ends by beginning the round, which writes the fixed part of the prompt; step 3 adds the intent and runs Codex, with its answer as JSON in the shape of the new `review-schema.json` (`codex exec --output-schema`, `-o`); step 4b records the result; step 5 rejects what will not be fixed; step 6 says when another round is needed; step 7 reports `check`.
-- `skills/codex-review/verdict.py`: `begin`, `record`, `reject`, `check`, `show`. Tests in `test_verdict.py`, and in `test_skill_steps.py`, which runs the skill's own shell blocks in order with a stand-in for Codex.
+- `skills/codex-review/verdict.py`: `begin`, `record`, `raise`, `reject`, `check`, `show`. Tests in `test_verdict.py`, and in `test_skill_steps.py`, which runs the skill's own shell blocks in order with a stand-in for Codex.
 - `README.md`: the `codex-review` bullet.
 
 ## Design
 
-This is the design as of 2026-12-13, after `/codex-review` round 12. `verdict.py`'s docstring states the same rules; § Review says how they came about.
+This is the design as of 2026-12-13, after `/codex-review` round 13. `verdict.py`'s docstring states the same rules; § Review says how they came about.
 
 - **The contract cuts rounds.** The prompt asks for every finding at once, with a severity P1 (must fix), P2 (should fix before merge) or P3 (nit), evidence (a command run and its output, a file:line chain, or a quoted rule) and the smallest fix. A finding without evidence is UNVERIFIED and does not block.
 - **Where:** one SQLite file, `codex-review/rounds.db` in the repository's common git directory. Every worktree shares it, so a coordinator's merge in the main checkout sees a worker's review; nothing is committed or published.
@@ -30,7 +30,7 @@ This is the design as of 2026-12-13, after `/codex-review` round 12. `verdict.py
 - **An answer off the contract, or a run that ended without one,** raises a finding of its own, `UNREAD`, which only a reason closes, never Codex. What can be read of a malformed entry, a severity and a title, is kept as a finding too, and `raise` puts on record what a person or session reads in the rest.
 - **`INCOMPLETE` is the third verdict,** for a reviewer who could not read all of the change. It counts as off the contract, so `check` never passes on it.
 - **The database numbers the findings,** across the repository. The schema has no number for a new finding, so Codex cannot reuse one.
-- **What guards the record:** each step is one transaction, so an interrupted one leaves nothing and can be run again, and a reading step sees one state of the record; one writer at a time; triggers refuse every update and delete.
+- **What guards the record:** each step is one transaction, so an interrupted one leaves no rows (after an interrupted `begin`, take a fresh snapshot), and a reading step sees one state of the record; one writer at a time; triggers refuse every update and delete.
 - **Exit status:** 0 done or passing, 1 refused or failing, 2 bad usage (argparse's own), 3 no round of this commit.
 
 **What it does not do:**
@@ -176,9 +176,15 @@ The tables gained three columns for this. The two rounds recorded before were ca
 - **F28 (P2), a second, blank note replaced the first one's evidence:** both are kept. **F29 (P2), a commit made while uncommitted work was being copied** went unseen: step 2 compares the two commits at the end.
 - **F6 (P2), F30 (P3), the skill's text for unrecorded reviews:** the fork point is taken from the snapshot's commit, step 5 says there is no record to close findings in, and step 7 says which verdict to report.
 
+`/codex-review` round 13 (2026-12-13), on `a389d70`, recorded as R8: CHANGES REQUESTED; SANDBOX HELD. No new P1. Twenty-three of the twenty-five earlier findings fixed. All the rest accepted:
+
+- **F6, F31 (P2), the commands for a review of some paths or of uncommitted work** had a new hole in four rounds, because they were prose in the skill for a session to fill in. `begin --uncommitted` and `--only` now write them, from the same code as the recorded diff, so the fork point, the submodule rule and the options hold for them too.
+- **F27 (P1), the rest of it:** two `begin` steps at the same instant in one snapshot. The request file is created exclusively.
+- **F32 (P3), wording.** Fixed.
+
 ## Verification
 
 - `python3 -m unittest discover -s skills/codex-review`: all pass.
-- 105 ways to break `verdict.py`, one at a time, each watched to make a test fail, but one: without `status.state <> 'NOT FIXED'` in `STANDING` nothing changes, since a `NOT FIXED` raises its finding anew. It stays, so that the query says what it means. Earlier versions of the list let a few through, each a gap in the tests, closed with a case, or a condition that could never matter, removed.
+- 110 ways to break `verdict.py`, one at a time, each watched to make a test fail, but one: without `status.state <> 'NOT FIXED'` in `STANDING` nothing changes, since a `NOT FIXED` raises its finding anew. It stays, so that the query says what it means. Earlier versions of the list let a few through, each a gap in the tests, closed with a case, or a condition that could never matter, removed.
 - `test_skill_steps.py` follows the skill from the snapshot to `check` with its own blocks, so a step that needs a value no earlier step leaves fails there.
 - This branch's own reviews, from round 6 on, ran the new contract and are in its record. The last round and what `check` printed are in the pull request, since writing them here would be one more commit to review.
