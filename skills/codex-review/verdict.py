@@ -56,11 +56,12 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 
 SEVERITIES = ("P1", "P2", "P3", "UNVERIFIED")
 STATES = ("FIXED", "NOT FIXED", "FIXED DIFFERENTLY")
-VERDICTS = ("LGTM", "CHANGES REQUESTED")
+VERDICTS = ("LGTM", "CHANGES REQUESTED", "INCOMPLETE")
 TEXTS = ("title", "evidence", "fix")
 NUMBER = r"[1-9][0-9]{0,8}"
 NONE_COVERS = 3
@@ -77,8 +78,10 @@ severity UNVERIFIED, and does not block.
 
 {earlier}
 
-Your final answer is JSON in the schema you were given. Set verdict to CHANGES REQUESTED for an evidenced P1 or P2, or
-an earlier finding that is NOT FIXED, and to LGTM otherwise.
+Your final answer is JSON in the schema you were given. Set verdict to INCOMPLETE when you could not read all of the
+change: the command above failed or was cut short, or the change points to something you do not have, such as a
+submodule's commit. Otherwise set it to CHANGES REQUESTED for an evidenced P1 or P2, or an earlier finding that is NOT
+FIXED, and to LGTM when there is none.
 
 """
 DIFF = "git diff --ignore-submodules=none --no-ext-diff --no-textconv"  # whatever the repository's settings hide
@@ -170,9 +173,9 @@ def git(repo: str, *args: str) -> str:
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def answers(repo: str, *args: str) -> tuple[bool, str]:
+def answers(repo: str, *args: str, env: dict | None = None) -> tuple[bool, str]:
     """A git command whose exit status 0 or 1 is its answer; any other (a bad name, a broken repository) stops us."""
-    result = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    result = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=env)
     if result.returncode not in (0, 1):
         raise Refused(f"git {' '.join(args)}: {result.stderr.strip()}")
     return result.returncode == 0, result.stdout.strip()
@@ -191,6 +194,16 @@ def is_ancestor(repo: str, older: str, newer: str) -> bool:
 
 def merge_bases(repo: str, one: str, other: str) -> list[str]:
     return answers(repo, "merge-base", "--all", one, other)[1].split()
+
+
+def merged_tree(repo: str, one: str, other: str) -> str | None:
+    """The tree git makes of merging two commits on its own; None when they conflict. The objects it makes go to a
+    folder of their own: in the repository, step 4 of a review running meanwhile would list them."""
+    objects = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    with tempfile.TemporaryDirectory() as scratch:
+        env = dict(os.environ, GIT_OBJECT_DIRECTORY=scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)
+        clean, tree = answers(repo, "merge-tree", "--write-tree", one, other, env=env)
+    return tree if clean else None
 
 
 def refs(repo: str) -> str:
@@ -262,6 +275,8 @@ def parse(last: str) -> dict:
     verdict = data.get("verdict") if data.get("verdict") in VERDICTS else None
     if verdict is None:
         trouble.append(f"its verdict is {data.get('verdict')!r}")
+    elif verdict == "INCOMPLETE":
+        trouble.append("Codex could not read all of the change")
     for key, fields in (("findings", {"severity", "title", "evidence", "fix"}), ("earlier", {"id", "status", "note"})):
         items = data.get(key)
         if not isinstance(items, list):
@@ -337,8 +352,16 @@ def standing(db: sqlite3.Connection | None, rounds: list[sqlite3.Row], answering
         else:
             item["fixed" if row["fixed"] else "open"].append(row["round"])
     for item in found.values():
+        item["raised"] = unrejected(db, item["id"])
         item["state"] = "open" if item["open"] else "fixed" if item["fixed"] else "rejected"
     return list(found.values())
+
+
+def unrejected(db: sqlite3.Connection, finding: int) -> list[int]:
+    """Every round whose raise of a finding stands unrejected, on whatever branch: those a rejection must name."""
+    return [row["round"] for row in db.execute(
+        "select round from raised left join rejection on rejection.finding = raised.finding"
+        " and rejection.raised_by = raised.round where raised.finding = ? and reason is null order by round", (finding,))]
 
 
 def answers_for(repo: str, rounds: list[sqlite3.Row], base: str, rev: str) -> sqlite3.Row | None:
@@ -367,15 +390,13 @@ def covered(repo: str, base: str, rev: str) -> list[str]:
         parents = git(repo, "rev-list", "--parents", "-n", "1", commits[-1]).split()[1:]
         if len(parents) != 2 or not is_ancestor(repo, parents[1], base):
             return commits
-        clean, tree = answers(repo, "merge-tree", "--write-tree", *parents)
-        if not clean or tree != git(repo, "rev-parse", f"{commits[-1]}^{{tree}}"):
+        if merged_tree(repo, *parents) != git(repo, "rev-parse", f"{commits[-1]}^{{tree}}"):
             return commits
         commits.append(parents[0])
 
 
 def line(item: dict) -> str:
-    raised = sorted(item["open"] + item["fixed"]) if item["open"] else item[item["state"]]
-    by = ", ".join(f"R{number}" for number in raised)
+    by = ", ".join(f"R{number}" for number in item["raised" if item["open"] else item["state"]])
     return f"  {item['label']} ({by}): {item['state']}" + (f", {item['reason']}" if item["state"] == "rejected" else "")
 
 
@@ -421,6 +442,9 @@ def cmd_begin(args: argparse.Namespace) -> int:
             raise Refused(f"the branch and {args.base} have {len(bases)} merge bases, so no one diff shows what would"
                           f" merge: merge {args.base} into the branch first")
         base = bases[0]
+        # Codex is to run this in the clone, under the same settings: one that breaks it stops the round here.
+        subprocess.run(["git", "-C", clone, *DIFF.split()[1:], f"{base}...{head}"], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.PIPE, text=True, check=True)
         db = open_record(args.repo, write=True)
         if db.execute("select 1 from round where snapshot = ?", (snapshot,)).fetchone():
             raise Refused("this snapshot already has its round: take a fresh one for another run")
@@ -519,12 +543,9 @@ def cmd_raise(args: argparse.Namespace) -> int:
 
 def cmd_reject(args: argparse.Namespace) -> int:
     db = open_record(args.repo, write=True)
-    rows = db.execute("select round, reason from raised left join rejection on rejection.finding = raised.finding"
-                      " and rejection.raised_by = raised.round where raised.finding = ? order by round",
-                      (args.finding,)).fetchall()
-    still = [row["round"] for row in rows if row["reason"] is None]
+    still = unrejected(db, args.finding)
     if not still:
-        raise Refused(f"F{args.finding} is " + ("already rejected" if rows else "not a blocking finding of any round"))
+        raise Refused(f"F{args.finding} is already rejected, or is not a blocking finding of any round")
     if set(args.round) != set(still):
         raise Refused(f"F{args.finding} was raised by {', '.join(f'R{n}' for n in still)}: read what each says of it"
                       " (show --round), then name exactly those")
@@ -550,7 +571,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     found = standing(db, rounds, last["id"])
     if any(item["open"] for item in found):
         raise Refused("\n".join([f"round R{last['id']}: {last['verdict']}"] + [line(i) for i in found if i["open"]]))
-    if not answers(args.repo, "merge-tree", "--write-tree", base, rev)[0]:
+    if merged_tree(args.repo, base, rev) is None:
         raise Refused(f"{args.rev} conflicts with {args.base}: merge {args.base} into it, then have the result reviewed")
     print(f"round R{last['id']}, on {last['head'][:12]}: {last['verdict']}; nothing open. {rev} may merge into {base}")
     for item in found:

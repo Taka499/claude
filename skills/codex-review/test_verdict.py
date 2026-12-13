@@ -621,6 +621,33 @@ class WhatStaysOpen(Case):
         self.check(1, "the snapshot is gone")
         self.state("F1 [P1] a bug (R1): open")
 
+    def test_a_review_that_could_not_read_the_change(self):
+        """Codex round 9: the contract had no word for it, and an LGTM with an UNVERIFIED note passed."""
+        self.review(json.dumps({"earlier": [], "findings": [finding("P1")], "verdict": "INCOMPLETE"}))
+        self.check(1, "inconclusive: Codex could not read all of the change")
+        self.review(LGTM)
+        self.check(1, "F1 [P1] a bug (R1): open")
+
+    def test_a_diff_command_that_fails_starts_no_round(self):
+        """Codex round 9: a setting naming a missing file breaks every git diff."""
+        self.commit("a file", x="1")
+        snapshot = self.clone()
+        self.git("config", "diff.orderFile", "/nonexistent/order", repo=os.path.join(snapshot, "repo"))
+        self.expect(1, "/nonexistent/order", "begin", "--snapshot", snapshot, "--base", "develop")
+        self.state("none reviewed it")
+
+    def test_check_and_show_write_nothing_into_the_repository(self):
+        """Codex round 9: the trees git merge-tree makes were listed by another review's step 4 as Codex's."""
+        self.commit("ours", ours="1")
+        self.review(LGTM)
+        self.git("switch", "-q", "develop")
+        self.commit("theirs", theirs="1")
+        self.git("switch", "-q", "feat")
+        count = self.git("count-objects", "-v")
+        self.check(0)
+        self.state("R1 answers for")
+        self.assertEqual(self.git("count-objects", "-v"), count)
+
     def test_the_diff_shows_a_submodule_the_repository_hides(self):
         """Codex round 8: with ignore = all, a plain git diff does not show a submodule's new commit."""
         self.write(self.repo, ".gitmodules", '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n')
@@ -646,6 +673,15 @@ class WhatStaysOpen(Case):
         self.finish(b, message(F1="FIXED"))
         self.state("F1 [P1] a bug (R1, R2): open")
         self.reject("R1 R2", "F1")
+
+    def test_show_names_a_raise_made_on_another_branch(self):
+        """Codex round 9: reject wants it named too."""
+        self.review(P1)
+        self.git("switch", "-q", "-c", "other")
+        self.commit("more")
+        self.review(message(F1="NOT FIXED"))
+        self.git("switch", "-q", "feat")
+        self.state("F1 [P1] a bug (R1, R2): open")
 
     def test_of_two_statuses_for_one_finding_not_fixed_is_kept(self):
         for states in (("FIXED", "NOT FIXED"), ("NOT FIXED", "FIXED")):

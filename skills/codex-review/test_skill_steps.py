@@ -115,6 +115,20 @@ class Steps(unittest.TestCase):
         self.step("sandbox_mode=", snapshot=snapshot)
         self.step("-cnewer", snapshot=snapshot)
 
+    def test_an_uncommitted_submodule_change_stops(self):
+        """Codex round 9: git apply leaves it out of the snapshot without a word."""
+        def link(digit: str) -> None:
+            subprocess.run(["git", "-C", self.repo, "update-index", "--add", "--cacheinfo", f"160000,{digit * 40},lib"],
+                           env=self.env, check=True)
+        link("1")
+        self.commit("one")
+        link("2")
+        for state in ("removed", "at its next commit"):
+            with self.subTest(state):
+                snapshot = self.step("git clone -q --revision").strip()
+                self.assertIn("a submodule changed", self.step("uncommitted.patch", code=1, snapshot=snapshot))
+            os.makedirs(os.path.join(self.repo, "lib"), exist_ok=True)
+
     def test_a_repository_with_no_commit_still_gets_its_folder(self):
         out = self.step("git clone -q --revision", code=1).splitlines()
         self.assertTrue(os.path.isdir(out[0]), out)

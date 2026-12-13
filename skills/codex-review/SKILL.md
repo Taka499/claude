@@ -88,6 +88,9 @@ GIT_ADVICE=0 git clone -q --revision="$sha" <repository> "$snapshot/repo" || exi
 For uncommitted work, carry it over, binary changes and untracked files included. `git apply` is all-or-nothing, so a failure leaves the snapshot as it was:
 
 ```bash
+git -C <repository> diff --ignore-submodules=none --raw HEAD > "$snapshot/changed.txt" || exit 1
+! grep -qE '^:(160000|[0-9]+ 160000) ' "$snapshot/changed.txt" ||
+  { echo "a submodule changed, and git apply does not carry that: commit it, and review the branch"; exit 1; }
 git -C <repository> diff --binary HEAD > "$snapshot/uncommitted.patch" || exit 1
 git -C "$snapshot/repo" apply --allow-empty "$snapshot/uncommitted.patch" || exit 1
 git -C <repository> ls-files -z --others --exclude-standard > "$snapshot/untracked.list" || exit 1
@@ -240,7 +243,7 @@ python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record -
 
 **It reads Codex's answer from `last.txt`** and saves it with the whole log in one SQLite file, `codex-review/rounds.db` in the repository's common git directory: shared by every worktree, never committed. Each step saves everything or nothing, and rows are only added, never changed. It prints each new finding with its number (`F12`), given across the repository. Its exit status says the result was saved, not that the round passed.
 
-**`UNREAD` is a finding that says an answer has to be read,** because something in it may have been lost. `record` raises it when the answer is not wholly in the schema's shape, when it gives a status to a finding it was not asked about, and when the run ended without one. Codex is never asked about it. Read the whole of it with `show --round R3`, and put on record each blocking finding there that `record` did not print:
+**`UNREAD` is a finding that says an answer has to be read,** because something in it may have been lost. `record` raises it when the answer is not wholly in the schema's shape, when it gives a status to a finding it was not asked about, when its verdict is `INCOMPLETE` (Codex could not read all of the change, such as a submodule's commit the snapshot does not have), and when the run ended without one. Codex is never asked about it. Read the whole of it with `show --round R3`, and put on record each blocking finding there that `record` did not print:
 
 ```bash
 python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> raise --round R3 --severity P1 --title "<what is wrong>" --evidence "<what shows it>" --fix "<the smallest fix>"
@@ -264,7 +267,7 @@ For each one, in this order:
 Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Two things close a blocking finding (P1, P2, or an earlier one marked `NOT FIXED`) in the record:
 
 - **Fixed:** the round `check` relies on says so. Commit the fix, and the next round asks Codex about it (step 6). Where the repository's rules want the user asked before a commit, ask, and the finding stays open until then.
-- **Rejected:** `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> reject --finding F12 --round R3 --reason "<why>"`, with the same reason you write down below. Name every round that raised it, as `show --base <base>` prints them, with one `--round` each, once you have read what each says. If you leave one out, raised meanwhile or on another branch, the step refuses and names it. No later round is asked about a rejected finding. One found anew, under a new number, needs its own.
+- **Rejected:** `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> reject --finding F12 --round R3 --reason "<why>"`, with the same reason you write down below. Name every round that raised it, on another branch too, as `show --base <base>` prints them, with one `--round` each, once you have read what each says. If one was recorded meanwhile, the step refuses and names it. No later round is asked about a rejected finding. One found anew, under a new number, needs its own.
 
 The record holds Codex's findings only. One you made yourself you fix, or tell the user about in step 7, before anything merges.
 
