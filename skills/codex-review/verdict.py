@@ -346,6 +346,9 @@ def rounds_of(db: sqlite3.Connection | None, repo: str, base: str, rev: str) -> 
     """The rounds that reviewed a commit rev would bring into base, in the order they began."""
     if db is None:
         return []
+    if git(repo, "rev-parse", "--is-shallow-repository") == "true":
+        raise Refused("this repository's history is cut short (a shallow fetch), so it may hide a round: run"
+                      " git fetch --unshallow")
     brought = set(git(repo, "rev-list", f"{base}..{rev}").split())
     rows = db.execute("select id, begun, snapshot, head, base, recorded, not_held, verdict, trouble"
                       " from round left join result on result.round = round.id order by id")
@@ -363,10 +366,10 @@ def standing(db: sqlite3.Connection | None, rounds: list[sqlite3.Row], answering
     found: dict[int, dict] = {}
     for row in db.execute(STANDING, {"answering": answering}):
         item = found.setdefault(row["id"], {"id": row["id"], "label": f"F{row['id']} [{row['severity']}] {row['title']}",
-                                            "severity": row["severity"], "open": [], "fixed": [], "rejected": []})
+                                            "severity": row["severity"], "open": [], "fixed": [], "rejected": [], "reasons": {}})
         if row["reason"] is not None:
             item["rejected"].append(row["round"])
-            item["reason"] = row["reason"]
+            item["reasons"].setdefault(row["reason"], []).append(f"R{row['round']}")
         else:
             item["fixed" if row["fixed"] else "open"].append(row["round"])
     for item in found.values():
@@ -419,7 +422,9 @@ def line(item: dict) -> str:
     by = ", ".join(f"R{number}" for number in item["rejected" if rejected else "raised"])
     more = "; raised again on another branch, by " + ", ".join(f"R{number}" for number in item["raised"]) \
         if rejected and item["raised"] else ""
-    return f"  {item['label']} ({by}): {item['state']}" + (f", {item['reason']}" if rejected else "") + more
+    reasons = item["reasons"]
+    why = "; ".join(reason if len(reasons) == 1 else f"{reason} ({', '.join(of)})" for reason, of in reasons.items())
+    return f"  {item['label']} ({by}): {item['state']}" + (f", {why}" if rejected else "") + more
 
 
 def as_begun(clone: str, head: str) -> bool:
@@ -509,12 +514,12 @@ def cmd_begin(args: argparse.Namespace) -> int:
                           f" merge: merge {args.base} into the branch first")
         base = bases[0]
         # Codex is to run this in the clone, under the same settings: one that breaks it stops the round here.
-        diff = subprocess.run([*GIT, "-C", clone, *DIFF.split()[1:], "--raw", "--patch", f"{base}...{head}", "--",
+        diff = subprocess.run([*GIT, "-C", clone, *DIFF.split()[1:], "--raw", "--patch", base, head, "--",
                                *args.only], capture_output=True, text=True, errors="replace", check=True).stdout
         if re.search(r"^:(160000|[0-9]+ 160000) ", diff, re.M):
             raise Refused("the branch changes a submodule, and the snapshot does not hold a submodule's commits: a"
                           " person has to review this merge")
-        how = f"`{DIFF} {base}...{head}{only}`" + ("" if only else ", the whole of it")
+        how = f"`{DIFF} {base} {head}{only}`" + ("" if only else ", the whole of it")
         request = claim(snapshot)
         if not only:
             db = open_record(args.repo, write=True)
@@ -552,7 +557,7 @@ def cmd_record(args: argparse.Namespace) -> int:
         raise Refused(f"round R{entry['id']} is already recorded, with another answer: take a fresh snapshot and run"
                       " Codex again")
     if not last and not args.no_answer:
-        raise Refused("there is no last.txt: Codex is still running, or ended without an answer. Only if it has ended,"
+        raise Refused("last.txt is missing or empty: Codex is still running, or ended without an answer. Only if it has ended,"
                       " add --no-answer")
     if args.held:
         if log is None or (read(os.path.join(snapshot, "sandbox.txt")) or "").strip() != "yes":
@@ -682,6 +687,12 @@ def numbered(letter: str):
     return number
 
 
+def path(text: str) -> str:
+    if not text.isprintable():
+        raise argparse.ArgumentTypeError(f"{text!r} cannot be written into the prompt as it is: review the folder it is in")
+    return text
+
+
 def said(text: str) -> str:
     if not printable(text):
         raise argparse.ArgumentTypeError("it needs its text")
@@ -698,12 +709,12 @@ def main(argv: list[str] | None = None) -> int:
         step.add_argument("--snapshot", required=True, type=said, help="the review's snapshot folder")
     scope = begin.add_mutually_exclusive_group(required=True)
     scope.add_argument("--uncommitted", action="store_true", help="the work not committed yet; nothing is registered")
-    begin.add_argument("--only", nargs="+", default=[], metavar="PATH", help="these paths; nothing is registered")
+    begin.add_argument("--only", nargs="+", default=[], metavar="PATH", type=path, help="these paths; nothing is registered")
     sandbox = record.add_mutually_exclusive_group(required=True)
     sandbox.add_argument("--held", action="store_true", help="step 4 said SANDBOX HELD, and you explained every write")
     sandbox.add_argument("--not-held", type=said, metavar="WHY")
     record.add_argument("--moved-ref", action="append", default=[], help="a ref that moved meanwhile, explained")
-    record.add_argument("--no-answer", action="store_true", help="the run has ended and left no last.txt")
+    record.add_argument("--no-answer", action="store_true", help="the run has ended, and last.txt is missing or empty")
     raised.add_argument("--round", required=True, type=numbered("R"), help="the round it was read in")
     raised.add_argument("--severity", required=True, choices=("P1", "P2"))
     for name in TEXTS:

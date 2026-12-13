@@ -243,7 +243,7 @@ python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record -
 
 - **`--held`** says that step 4 printed `SANDBOX HELD` and that you explained every entry. `record` checks what it can: `sandbox.txt`, `written.txt`, and the refs. If one moved, it saves nothing and names it; add `--moved-ref refs/heads/…` for each one you explained.
 - **`--not-held "<why>"`** otherwise. The round is kept, and counts for no merge.
-- **`--no-answer`** as well, when the run ended without a `last.txt`. Without it `record` refuses, since Codex may still be running. This is also how to settle a round that `check` says has no result: yours, or one whose session is gone. The round raises `UNREAD` (below), since Codex may have named a finding before it stopped.
+- **`--no-answer`** as well, when the run ended with `last.txt` missing or empty, as when OpenAI's content filter stops it. Without it `record` refuses, since Codex may still be running. This is also how to settle a round that `check` says has no result: yours, or one whose session is gone. The round raises `UNREAD` (below), since Codex may have named a finding before it stopped.
 
 **It reads Codex's answer from `last.txt`** and saves it with the whole log in one SQLite file, `codex-review/rounds.db` in the repository's common git directory: shared by every worktree, never committed. Each step saves everything or nothing, and rows are only added, never changed. It prints each new finding with its number (`F12`), given across the repository. Its exit status says the result was saved, not that the round passed.
 

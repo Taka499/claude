@@ -81,7 +81,7 @@ class Steps(unittest.TestCase):
         self.step("codex exec --sandbox read-only -c", snapshot=snapshot,
                   ANSWER='{"earlier": [], "findings": [], "verdict": "LGTM"}')
         with open(os.path.join(self.temp, "asked")) as handle:
-            self.assertRegex(handle.read(), r"(?s)`git --literal-pathspecs diff --[-a-z= ]+ [0-9a-f]{40}\.\.\.[0-9a-f]{40}`.*INTENT: \"quoted\" \$\(touch")
+            self.assertRegex(handle.read(), r"(?s)`git --literal-pathspecs diff --[-a-z= ]+ [0-9a-f]{40} [0-9a-f]{40}`.*INTENT: \"quoted\" \$\(touch")
         self.assertEqual(self.step("sandbox_mode=", snapshot=snapshot).strip(), "SANDBOX HELD")
         self.assertNotIn("refs/", self.step("-cnewer", snapshot=snapshot))
         self.assertIn("recorded round R1", self.step("record --snapshot", snapshot=snapshot))

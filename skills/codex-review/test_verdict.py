@@ -246,7 +246,7 @@ class WhatARoundReviewed(Case):
         snapshot = self.begin()
         with open(os.path.join(snapshot, "request.txt")) as handle:
             request = handle.read()
-        self.assertIn(f"`git --literal-pathspecs diff --ignore-submodules=none --no-ext-diff --no-textconv {base}...{head}`", request)
+        self.assertIn(f"`git --literal-pathspecs diff --ignore-submodules=none --no-ext-diff --no-textconv {base} {head}`", request)
         self.assertIn(os.path.realpath(os.path.join(snapshot, "repo")), request)
         self.git("rev-parse", "--verify", f"{base}^{{commit}}", repo=os.path.join(snapshot, "repo"))
 
@@ -373,7 +373,7 @@ class WhatARoundReviewed(Case):
                  f"`{diff} HEAD -- 'a b/' c`, and these untracked files, as JSON strings: \"c\", \"a b/1\". Read"),
                 (self.repo, ["--uncommitted", "--only", "d", "c/"],
                  f"`{diff} HEAD -- d c/`, and these untracked files, as JSON strings: none. Read"),
-                (self.repo, ["--base", "develop", "--only", "c"], f"`{diff} {fork}...{head} -- c`. Read"),
+                (self.repo, ["--base", "develop", "--only", "c"], f"`{diff} {fork} {head} -- c`. Read"),
                 (unborn, ["--uncommitted"], f"`{status}`, `{diff} --cached`, `{diff}`, and each")):
             with self.subTest(scope=scope, repo=repo):
                 snapshot = self.clone() if repo == self.repo else tempfile.mkdtemp(dir=self.temp)
@@ -699,6 +699,34 @@ class WhatStaysOpen(Case):
         with open(os.path.join(self.repo, ".git", "info", "grafts"), "w") as handle:
             handle.write(f"{self.git('rev-parse', 'feat')} {self.git('merge-base', 'develop', 'feat')}\n")
         self.check(1, "F1 [P1] a bug (R1): open")
+
+    def test_a_shortened_history_is_refused(self):
+        """Codex round 18: a shallow fetch cut the commit with the open finding off, and its round with it."""
+        self.review(P1)
+        self.commit("more")
+        snapshot = self.clone()
+        self.review(message(F1="FIXED"))
+        self.check(0)
+        with open(os.path.join(self.repo, ".git", "shallow"), "w") as handle:
+            handle.write(self.git("rev-parse", "feat") + "\n")
+        self.check(1, "cut short")
+        self.expect(1, "cut short", "show", "--base", "develop")
+        self.assertNotEqual(self.verdict("begin", "--snapshot", snapshot, "--base", "develop").returncode, 0)
+
+    def test_each_rejection_keeps_its_reason(self):
+        """Codex round 18: show gave the last reason for both."""
+        self.review(P1)
+        running = self.begin()
+        self.reject("R1", "F1", "intended")
+        self.finish(running, message(F1="NOT FIXED"))
+        self.reject("R2", "F1", "still intended")
+        self.state("F1 [P1] a bug (R1, R2): rejected, intended (R1); still intended (R2)")
+
+    def test_a_path_the_prompt_cannot_hold_is_refused(self):
+        result = subprocess.run([sys.executable, "-I", VERDICT, "--repo", self.repo, "begin", "--snapshot", self.clone(),
+                                 "--base", "develop", "--only", b"caf\xe9"], env=ENV, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("cannot be written into the prompt", result.stderr)
 
     def test_a_replaced_commit_is_judged_as_itself(self):
         """Codex round 14: git replace shows another commit under the reviewed one's name."""
