@@ -17,7 +17,7 @@ Two things plan 0044 needs from `/codex-review`:
 
 ## Design
 
-This is the design as of 2026-12-13, after `/codex-review` round 7. `verdict.py`'s docstring states the same rules; § Review says how they came about.
+This is the design as of 2026-12-13, after `/codex-review` round 8. `verdict.py`'s docstring states the same rules; § Review says how they came about.
 
 - **The contract cuts rounds.** The prompt asks for every finding at once, with a severity P1 (must fix), P2 (should fix before merge) or P3 (nit), evidence (a command run and its output, a file:line chain, or a quoted rule) and the smallest fix. A finding without evidence is UNVERIFIED and does not block.
 - **Where:** one SQLite file, `codex-review/rounds.db` in the repository's common git directory. Every worktree shares it, so a coordinator's merge in the main checkout sees a worker's review; nothing is committed or published.
@@ -34,6 +34,7 @@ This is the design as of 2026-12-13, after `/codex-review` round 7. `verdict.py`
 
 **What it does not do:**
 - It cannot find a bug Codex missed, and takes any non-blank reason for a rejection.
+- It answers for the commit it is given. A finding made on a later commit of the branch is not seen when an older one is checked, so #79's merge script must check the branch's newest commit, as pushed.
 - A rewritten history (an amend, a rebase) leaves the findings of the old commits behind. The new tip still needs a review of the whole diff.
 - It is not tamper-proof: a process that rewrites the file or the snapshot on purpose can make it say anything, as a session can write `verify` stamps.
 
@@ -138,9 +139,18 @@ The records of rounds 2 to 4 were in the old format, which nothing else ever wro
 
 The tables gained three columns for this. The two rounds recorded before were carried over by hand, from the answers kept whole in the old file, so their open findings are asked about in round 8.
 
+`/codex-review` round 8 (2026-12-13), on `63de16a`, recorded as R3: CHANGES REQUESTED; SANDBOX HELD. Eight of the eleven earlier findings fixed, each with a note saying why. All the rest accepted:
+
+- **F14 (P1), a repository can hide a submodule's new commit from `git diff`** (`ignore = all` in `.gitmodules`): every diff command given to Codex now overrides that, and external diff programs and text conversions, which hide changes the same way. Codex sees the submodule move in the diff and judges it there; the contract asks nothing more.
+- **F15 (P1), a finding the operator made themselves could be put on a round that later leaves the branch's scope.** `raise` was offered for that in round 7 without need. The record holds Codex's findings, so `raise` now takes only a round with `UNREAD`, where the finding was read.
+- **F5 (P2), the listing missed a linked worktree's git directory, and a failed repeat left the old listing in place:** it covers the common git directory, and its last line says it is whole.
+- **F11 (P2), a run whose log is gone too raised nothing:** every run without an answer raises `UNREAD`.
+- **F13 (P2), `show` credited a fix while another round was running:** `show` and `check` now ask one function which round to rely on.
+- **F16 (P2), `show` could name fewer rounds than `reject` wants;** **F17 (P2), an answer whose clone was gone could not be recorded;** **F18 (P3), wording.** Fixed.
+
 ## Verification
 
 - `python3 -m unittest discover -s skills/codex-review`: all pass.
-- Each of 86 guards in `verdict.py` shown to matter by breaking it and watching a test fail. Earlier versions of the list let a few through, each a gap in the tests, closed with a case, or a condition that could never matter, removed.
+- 94 ways to break `verdict.py`, one at a time, each watched to make a test fail, but one: without `status.state <> 'NOT FIXED'` in `STANDING` nothing changes, since a `NOT FIXED` raises its finding anew. It stays, so that the query says what it means. Earlier versions of the list let a few through, each a gap in the tests, closed with a case, or a condition that could never matter, removed.
 - `test_skill_steps.py` follows the skill from the snapshot to `check` with its own blocks, so a step that needs a value no earlier step leaves fails there.
 - This branch's own review runs the new contract and records its verdict with `verdict.py`.
