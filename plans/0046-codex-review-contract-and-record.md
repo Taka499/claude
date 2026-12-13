@@ -17,7 +17,7 @@ Two things plan 0044 needs from `/codex-review`:
 
 ## Design
 
-This is the design as of 2026-12-13, after `/codex-review` round 9. `verdict.py`'s docstring states the same rules; § Review says how they came about.
+This is the design as of 2026-12-13, after `/codex-review` round 10. `verdict.py`'s docstring states the same rules; § Review says how they came about.
 
 - **The contract cuts rounds.** The prompt asks for every finding at once, with a severity P1 (must fix), P2 (should fix before merge) or P3 (nit), evidence (a command run and its output, a file:line chain, or a quoted rule) and the smallest fix. A finding without evidence is UNVERIFIED and does not block.
 - **Where:** one SQLite file, `codex-review/rounds.db` in the repository's common git directory. Every worktree shares it, so a coordinator's merge in the main checkout sees a worker's review; nothing is committed or published.
@@ -156,9 +156,16 @@ The tables gained three columns for this. The two rounds recorded before were ca
 - **F16 (P2), a raise made on another branch** was missing from `show` and wanted by `reject`: both now read the same list.
 - **F20 (P2), `check` wrote the trees of its trial merges into the repository,** where the step 4 of another review would call them Codex's: they go to a temporary folder.
 
+`/codex-review` round 10 (2026-12-13), on `9ba8252`, recorded as R5: CHANGES REQUESTED; SANDBOX HELD. No P1, and no way found to a pass with a finding open or a change unread. Fifteen of the seventeen earlier findings fixed. All the rest accepted:
+
+- **F21 (P2), `FIXED` with a blank note closed a finding:** a blank field is off the contract.
+- **F22 (P2), a review beginning while another runs** hard-linked the repository's objects, which the other's step 4 would call Codex's: the clone no longer does.
+- **F23, F24 (P2), uncommitted work:** the user's diff settings could bend the patch, and a file added despite `.gitignore` was carried over but not shown. The patch fixes its own format, and is applied to the index too.
+- **F5 (P2), the listing did not follow a repository path that is a symlink;** **F16 (P2), `show` left out another branch's raise of a fixed or rejected finding;** **F25 (P3), wording.** Fixed.
+
 ## Verification
 
 - `python3 -m unittest discover -s skills/codex-review`: all pass.
-- 97 ways to break `verdict.py`, one at a time, each watched to make a test fail, but one: without `status.state <> 'NOT FIXED'` in `STANDING` nothing changes, since a `NOT FIXED` raises its finding anew. It stays, so that the query says what it means. Earlier versions of the list let a few through, each a gap in the tests, closed with a case, or a condition that could never matter, removed.
+- 99 ways to break `verdict.py`, one at a time, each watched to make a test fail, but one: without `status.state <> 'NOT FIXED'` in `STANDING` nothing changes, since a `NOT FIXED` raises its finding anew. It stays, so that the query says what it means. Earlier versions of the list let a few through, each a gap in the tests, closed with a case, or a condition that could never matter, removed.
 - `test_skill_steps.py` follows the skill from the snapshot to `check` with its own blocks, so a step that needs a value no earlier step leaves fails there.
-- This branch's own review runs the new contract and records its verdict with `verdict.py`.
+- This branch's own reviews, from round 6 on, ran the new contract and are in its record. The last round and what `check` printed are in the pull request, since writing them here would be one more commit to review.
