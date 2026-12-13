@@ -80,7 +80,7 @@ severity UNVERIFIED, and does not block.
 
 Your final answer is JSON in the schema you were given. Set verdict to INCOMPLETE when you could not read all of the
 change: the command above failed or was cut short, or the change points to something you do not have, such as a
-submodule's commit. Otherwise set it to CHANGES REQUESTED for an evidenced P1 or P2, or an earlier finding that is NOT
+file kept elsewhere. Otherwise set it to CHANGES REQUESTED for an evidenced P1 or P2, or an earlier finding that is NOT
 FIXED, and to LGTM when there is none.
 
 """
@@ -256,6 +256,15 @@ def unique_keys(pairs: list[tuple[str, object]]) -> dict:
     return dict(pairs)
 
 
+def add_status(statuses: dict[int, tuple[str, str]], number: int, state: str, note: str) -> None:
+    """Of two statuses for one finding, NOT FIXED wins, and both notes of two of those are kept."""
+    before, noted = statuses.get(number, ("", ""))
+    if before == state == "NOT FIXED":
+        note = "; ".join(part for part in (noted, note) if part)
+    if state == "NOT FIXED" or before != "NOT FIXED":
+        statuses[number] = (state, note)
+
+
 def parse(last: str) -> dict:
     """The verdict, findings and statuses in a final message, and the trouble with it: anything off the shape of
     review-schema.json. Checked here too, since a schema is a request to the model. What is in shape is kept even
@@ -290,7 +299,7 @@ def parse(last: str) -> dict:
                     findings.append((item["severity"], *(printable(str(item.get(f, ""))) for f in TEXTS)))
                 elif key == "earlier" and isinstance(item, dict) and item.get("status") == "NOT FIXED" \
                         and re.fullmatch(f"F{NUMBER}", str(item.get("id"))):
-                    statuses[int(item["id"][1:])] = ("NOT FIXED", printable(str(item.get("note", ""))))
+                    add_status(statuses, int(item["id"][1:]), "NOT FIXED", printable(str(item.get("note", ""))))
             elif key == "findings":
                 if item["severity"] in SEVERITIES:
                     findings.append((item["severity"], *(printable(item[f]) for f in TEXTS)))
@@ -302,8 +311,7 @@ def parse(last: str) -> dict:
                 number = int(item["id"][1:])
                 if number in statuses:
                     trouble.append(f"{item['id']} has two statuses")
-                if statuses.get(number, ("",))[0] != "NOT FIXED":
-                    statuses[number] = (item["status"], printable(item["note"]))
+                add_status(statuses, number, item["status"], printable(item["note"]))
     if verdict == "CHANGES REQUESTED" and not any(state == "NOT FIXED" for state, _ in statuses.values()) \
             and not any(severity in ("P1", "P2") for severity, *_ in findings):
         trouble.append("CHANGES REQUESTED with nothing marked P1, P2 or NOT FIXED, so nothing says what is open")
@@ -433,6 +441,8 @@ def cmd_begin(args: argparse.Namespace) -> int:
     clone = os.path.join(snapshot, "repo")
     if not os.path.isdir(snapshot):
         raise Refused(f"there is no snapshot folder {snapshot}")
+    if os.path.exists(os.path.join(snapshot, "request.txt")):
+        raise Refused("this snapshot already has its request: take a fresh one for another run")
     if args.unrecorded is not None:
         where = clone if os.path.isdir(clone) else os.path.realpath(args.repo)
         how, earlier, said = args.unrecorded, NO_EARLIER, "a review no merge can rely on; nothing is registered"
@@ -450,11 +460,12 @@ def cmd_begin(args: argparse.Namespace) -> int:
                           f" merge: merge {args.base} into the branch first")
         base = bases[0]
         # Codex is to run this in the clone, under the same settings: one that breaks it stops the round here.
-        subprocess.run(["git", "-C", clone, *DIFF.split()[1:], f"{base}...{head}"], stdout=subprocess.DEVNULL,
-                       stderr=subprocess.PIPE, text=True, check=True)
+        diff = subprocess.run(["git", "-C", clone, *DIFF.split()[1:], "--raw", "--patch", f"{base}...{head}"],
+                              capture_output=True, text=True, errors="replace", check=True).stdout
+        if re.search(r"^:(160000|[0-9]+ 160000) ", diff, re.M):
+            raise Refused("the branch changes a submodule, and the snapshot does not hold a submodule's commits: a"
+                          " person has to review this merge")
         db = open_record(args.repo, write=True)
-        if db.execute("select 1 from round where snapshot = ?", (snapshot,)).fetchone():
-            raise Refused("this snapshot already has its round: take a fresh one for another run")
         number = db.execute("insert into round (begun, snapshot, head, base) values (?, ?, ?, ?)",
                             (now(), snapshot, head, base)).lastrowid
         rounds = rounds_of(db, args.repo, target, head)

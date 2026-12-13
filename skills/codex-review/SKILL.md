@@ -90,7 +90,7 @@ For uncommitted work, carry it over, binary changes and untracked files included
 ```bash
 git -C <repository> diff --ignore-submodules=none --raw HEAD > "$snapshot/changed.txt" || exit 1
 ! grep -qE '^:(160000|[0-9]+ 160000) ' "$snapshot/changed.txt" ||
-  { echo "a submodule changed, and git apply does not carry that: commit it, and review the branch"; exit 1; }
+  { echo "a submodule changed, and the snapshot would not hold its commits: a person has to review that"; exit 1; }
 patch() { git -C "$1" diff --binary --full-index -U3 --no-color --default-prefix --no-ext-diff --no-textconv HEAD; }
 patch <repository> > "$snapshot/uncommitted.patch" || exit 1
 git -C "$snapshot/repo" apply --index --whitespace=nowarn --allow-empty "$snapshot/uncommitted.patch" || exit 1
@@ -100,6 +100,8 @@ cmp "$snapshot/uncommitted.patch" "$snapshot/applied.patch" ||
 git -C <repository> ls-files -z --others --exclude-standard > "$snapshot/untracked.list" || exit 1
 tar -C <repository> --null -T "$snapshot/untracked.list" -cf "$snapshot/untracked.tar" || exit 1
 tar -C "$snapshot/repo" -xf "$snapshot/untracked.tar" || exit 1
+[ "$(git -C <repository> rev-parse HEAD)" = "$(git -C "$snapshot/repo" rev-parse HEAD)" ] ||
+  { echo "the branch moved since the snapshot was taken: start again with a fresh one"; exit 1; }
 ```
 
 `--revision` (git 2.49 or later) clones straight to that commit, detached. `GIT_ADVICE=0` silences the detached-HEAD notice the clone would print; `-c advice.detachedHead=false` does the same, but this setup's `Bash(git -c *)` ask rule prompts for it. Do not reach it with `git -C <snapshot> checkout` instead: this setup's permission rules deny every mutating `git -C` form, so that step would be refused. Give `mktemp -d` the `$TMPDIR` template: without one, macOS uses the per-user system temp directory, which a session inside Claude Code's sandbox cannot write, and a script that then changes into an empty path runs in the repository instead (measured on 2026-10-12: four stray commits). In the steps below, run Codex from `"$snapshot/repo"`.
@@ -120,12 +122,12 @@ python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> begin --
 
 - **uncommitted work:** `` `git status --short`, `git diff --ignore-submodules=none --no-ext-diff --no-textconv HEAD`, and each untracked file ``
 - **some paths of it:** `` `git status --short -- <paths>`, `git diff --ignore-submodules=none --no-ext-diff --no-textconv HEAD -- <paths>`, and each untracked file among them ``
-- **some paths of a branch:** `` `git diff --ignore-submodules=none --no-ext-diff --no-textconv <commit> HEAD -- <paths>` ``, with `<commit>` from `git -C <repository> merge-base <base> HEAD`: the snapshot knows no branch names, and may lack the base's newest commits
+- **some paths of a branch:** `` `git diff --ignore-submodules=none --no-ext-diff --no-textconv <commit> HEAD -- <paths>` ``, with `<commit>` from `git -C <repository> merge-base <base> "$(git -C "$snapshot/repo" rev-parse HEAD)"`: the snapshot knows no branch names, and may lack the base's newest commits
 - **a repository with no commit yet:** `` `git status --short`, `git diff --ignore-submodules=none --no-ext-diff --no-textconv --cached`, `git diff --ignore-submodules=none --no-ext-diff --no-textconv`, and each untracked file ``
 
 The flags show what a repository's own settings can hide from `git diff`: a submodule's new commit, or a file an external diff program or a text conversion stands in for. The request of a recorded round has them too.
 
-What `begin` does:
+What `begin` does, once for each snapshot: for another scope, or after an interruption, take a fresh one. It refuses a branch that changes a submodule, whose commits the snapshot does not hold: a person has to review that merge.
 
 - **It writes `request.txt`, the fixed part of the prompt:** the diff to read, from the commit where the branch leaves the base to its tip; the contract of step 3; and every blocking finding any round of the branch raised and you have not rejected, with its evidence, each to be given a status. Those already fixed are among them, so that a fix undone since is seen. So the diff on record is the diff Codex was asked for, and no earlier finding is left out.
 - **With `--base`, it registers the round (`R3`)** in the repository's record (step 4b). From then on no merge passes until the round has a result, so a run that finds something and is interrupted before step 4b is not forgotten.
@@ -247,7 +249,7 @@ python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record -
 
 **It reads Codex's answer from `last.txt`** and saves it with the whole log in one SQLite file, `codex-review/rounds.db` in the repository's common git directory: shared by every worktree, never committed. Each step saves everything or nothing, and rows are only added, never changed. It prints each new finding with its number (`F12`), given across the repository. Its exit status says the result was saved, not that the round passed.
 
-**`UNREAD` is a finding that says an answer has to be read,** because something in it may have been lost. `record` raises it when the answer is not wholly in the schema's shape, when it gives a status to a finding it was not asked about, when its verdict is `INCOMPLETE` (Codex could not read all of the change, such as a submodule's commit the snapshot does not have), and when the run ended without one. Codex is never asked about it. Read the whole of it with `show --round R3`, and put on record each blocking finding there that `record` did not print:
+**`UNREAD` is a finding that says an answer has to be read,** because something in it may have been lost. `record` raises it when the answer is not wholly in the schema's shape, when it gives a status to a finding it was not asked about, when its verdict is `INCOMPLETE` (Codex could not read all of the change, because its diff command failed, say), and when the run ended without one. Codex is never asked about it. Read the whole of it with `show --round R3`, and put on record each blocking finding there that `record` did not print:
 
 ```bash
 python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> raise --round R3 --severity P1 --title "<what is wrong>" --evidence "<what shows it>" --fix "<the smallest fix>"
@@ -268,7 +270,7 @@ For each one, in this order:
 3. **What does the fix break?** A suggestion that satisfies the finding and regresses a caller is not an improvement.
 4. **What did it miss?** Read the diff yourself as well. Codex is a floor, not a ceiling.
 
-Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Two things close a blocking finding (P1, P2, or an earlier one marked `NOT FIXED`) in the record:
+Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Two things close a blocking finding (P1, P2, or an earlier one marked `NOT FIXED`) in the record. An `--unrecorded` review has no record, so there you only fix it, or write down why not (below).
 
 - **Fixed:** the round `check` relies on says so. Commit the fix, and the next round asks Codex about it (step 6). Where the repository's rules want the user asked before a commit, ask, and the finding stays open until then.
 - **Rejected:** `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> reject --finding F12 --round R3 --reason "<why>"`, with the same reason you write down below. Name every round that raised it, on another branch too, as `show --base <base>` prints them, with one `--round` each, once you have read what each says. If one was recorded meanwhile, the step refuses and names it. No later round is asked about a rejected finding. One found anew, under a new number, needs its own.
@@ -292,7 +294,8 @@ Whatever the project's `CLAUDE.md` names — build, lint, typecheck, tests. Do n
 Then report, in one message:
 
 - what was reviewed, and what was deliberately out of scope
-- the Codex verdict and findings: each finding's severity, title and evidence, from `last.txt`, where there is one, and its number from step 4b, where the review is recorded
+- the Codex verdict, as `record` printed it: `INCONCLUSIVE` is not an LGTM, whatever `last.txt` says. For an `--unrecorded` review, read it in `last.txt`, and call it inconclusive if the answer is missing or not in the shape of `review-schema.json`
+- its findings: each finding's severity, title and evidence, from `last.txt`, where there is one, and its number from step 4b, where the review is recorded
 - step 4's result: `SANDBOX HELD` or `NOT SHOWN`, and each listed entry with what explains it
 - your evaluation: accepted, rejected with reasons, and anything Codex missed
 - residual risk the change does *not* address

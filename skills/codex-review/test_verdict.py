@@ -254,7 +254,7 @@ class WhatARoundReviewed(Case):
         dirty = self.clone()
         self.write(os.path.join(dirty, "repo"), "fix.txt", "only in the working tree")
         used = self.begin()
-        for snapshot, base, text in ((dirty, "develop", "uncommitted work"), (used, "develop", "already has its round"),
+        for snapshot, base, text in ((dirty, "develop", "uncommitted work"), (used, "develop", "already has its request"),
                                      (self.clone(), "feat", "nothing to review"),
                                      (self.clone(), "__missing__", "is not a commit"),
                                      (self.temp + "/none", "develop", "no snapshot folder")):
@@ -628,6 +628,13 @@ class WhatStaysOpen(Case):
         self.review(LGTM)
         self.check(1, "F1 [P1] a bug (R1): open")
 
+    def test_a_diff_that_is_not_utf_8_can_be_reviewed(self):
+        with open(os.path.join(self.repo, "latin.txt"), "wb") as handle:
+            handle.write("caf\u00e9\n".encode("latin-1"))
+        self.git("add", "latin.txt")
+        self.commit("latin-1")
+        self.begin()
+
     def test_a_diff_command_that_fails_starts_no_round(self):
         """Codex round 9: a setting naming a missing file breaks every git diff."""
         self.commit("a file", x="1")
@@ -658,12 +665,24 @@ class WhatStaysOpen(Case):
         self.git("switch", "-q", "-C", "feat")
         self.git("update-index", "--cacheinfo", f"160000,{'2' * 40},lib")
         self.git("commit", "-q", "-m", "its next commit")
-        snapshot = self.begin()
-        with open(os.path.join(snapshot, "request.txt")) as handle:
-            command = re.search("`(git diff [^`]*)`", handle.read()).group(1).split()[1:]
-        clone = os.path.join(snapshot, "repo")
-        self.assertEqual(self.git("diff", command[-1], repo=clone), "")
-        self.assertIn("+Subproject commit 2222", self.git(*command, repo=clone))
+        snapshot = self.clone()
+        self.assertEqual(self.git("diff", "develop", "feat"), "")
+        self.expect(1, "changes a submodule", "begin", "--snapshot", snapshot, "--base", "develop")
+        self.git("rm", "-q", "--cached", "lib")
+        self.git("commit", "-q", "-m", "or its end")
+        self.expect(1, "changes a submodule", "begin", "--snapshot", self.clone(), "--base", "develop")
+
+    def test_a_snapshot_has_one_request(self):
+        """Codex round 12: a partial review begun in a round's snapshot replaced its request, and passed as that round."""
+        recorded = self.begin()
+        self.expect(1, "take a fresh one", "begin", "--snapshot", recorded, "--unrecorded", "`git diff -- one.txt`")
+        with open(os.path.join(recorded, "request.txt")) as handle:
+            self.assertNotIn("one.txt", handle.read())
+        partial = self.clone()
+        self.expect(0, "nothing is registered", "begin", "--snapshot", partial, "--unrecorded", "`git diff -- one.txt`")
+        self.expect(1, "take a fresh one", "begin", "--snapshot", partial, "--base", "develop")
+        self.finish(recorded, LGTM)
+        self.check(0)
 
     def test_show_names_every_round_a_rejection_must(self):
         """Codex round 8: R3 was asked about R1's raise only, so show named R2 alone, and reject wanted both."""
@@ -705,6 +724,15 @@ class WhatStaysOpen(Case):
         self.review(json.dumps({"earlier": [{"id": "F1", "status": "NOT FIXED", "note": " "}], "findings": [],
                                 "verdict": "CHANGES REQUESTED"}))
         self.state("F1 [P1] a bug (R1, R3): open")  # round 11: but what it says is still open stays said
+
+    def test_notes_of_one_finding_given_twice_are_both_kept(self):
+        """Codex round 12: a blank one replaced the evidence, in either order."""
+        entries = [{"id": "F1", "status": "NOT FIXED", "note": note} for note in ("also b.py:19", " ", "and c.py:2")]
+        for order in (entries, entries[::-1]):
+            parsed = runpy.run_path(VERDICT)["parse"](json.dumps(
+                {"earlier": [*order, {"id": "F1", "status": "FIXED", "note": "n"}], "findings": [], "verdict": "LGTM"}))
+            self.assertEqual(parsed["statuses"][1][0], "NOT FIXED")
+            self.assertEqual(sorted(parsed["statuses"][1][1].split("; ")), ["also b.py:19", "and c.py:2"])
 
     def test_of_two_statuses_for_one_finding_not_fixed_is_kept(self):
         for states in (("FIXED", "NOT FIXED"), ("NOT FIXED", "FIXED")):

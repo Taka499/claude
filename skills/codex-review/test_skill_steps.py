@@ -156,6 +156,13 @@ class Steps(unittest.TestCase):
             handle.write("$Id: kept as it is $\n")
         self.assertIn("does not hold the same change", self.step("uncommitted.patch", code=1, snapshot=snapshot))
 
+    def test_a_branch_that_moves_while_it_is_copied_stops(self):
+        """Codex round 12: the same patch applies to both commits, so comparing patches does not show it."""
+        self.commit("one")
+        snapshot = self.step("git clone -q --no-hardlinks").strip()
+        self.commit("another session's")
+        self.assertIn("the branch moved", self.step("uncommitted.patch", code=1, snapshot=snapshot))
+
     def test_the_steps_work_through_a_symlink_and_list_no_other_review(self):
         """Codex round 10: find does not follow a symlink it is given, and a hard-linking clone touches every object."""
         self.commit("one")
