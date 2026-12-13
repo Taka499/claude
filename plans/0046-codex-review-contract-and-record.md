@@ -17,7 +17,7 @@ Two things plan 0044 needs from `/codex-review`:
 
 ## Design
 
-This is the design as of 2026-12-13, after `/codex-review` round 17. `verdict.py`'s docstring states the same rules; § Review says how they came about.
+This is the design as of 2026-12-13, after `/codex-review` round 18. `verdict.py`'s docstring states the same rules; § Review says how they came about.
 
 - **The contract cuts rounds.** The prompt asks for every finding at once, with a severity P1 (must fix), P2 (should fix before merge) or P3 (nit), evidence (a command run and its output, a file:line chain, or a quoted rule) and the smallest fix. A finding without evidence is UNVERIFIED and does not block.
 - **Where:** one SQLite file, `codex-review/rounds.db` in the repository's common git directory. Every worktree shares it, so a coordinator's merge in the main checkout sees a worker's review; nothing is committed or published.
@@ -203,9 +203,18 @@ Round 16 (2026-12-13), on `de03e32`, recorded as R11: no answer. OpenAI's conten
 - **F36, F41 (P2), comparing two archives** missed a late save and could differ with nothing changed: `begin` compares each untracked file with its copy instead.
 - **F38, F43 (P3), `--only README.md/`:** matches a folder only.
 
+`/codex-review` round 18 (2026-12-14), on `f1cbd47`, recorded as R13: CHANGES REQUESTED; SANDBOX HELD. Thirty of the thirty-two earlier findings fixed.
+
+- **F44 (P1), Codex's shell could read history with a graft that `begin` ignores,** and so find another fork point for `base...head`. The command now names the two commits directly, so no history decides what it shows.
+- **F45 (P1), a shallow fetch into a full checkout can cut off the commit an open finding is on:** a shortened history is refused.
+- **F31 (P2), an `--only` path that is not UTF-8** is refused at the start. **F46, F47 (P3):** each rejection is shown with its own reason, and the skill says an empty `last.txt` is no answer.
+- **Rejected:** F36 (P2), a file saved after it was compared. Every comparison has a moment after it: the snapshot then holds the file as it was when compared, and a later save is newer work, like one made after `begin`.
+
+**No round 19 (user, 2026-12-14).** Every fix is a new commit that needs a round, and every round can find more, so this contract has no end of its own: thirteen recorded rounds on this branch. `check` therefore does not pass on the branch's last commit. F31, F44 and F45 are fixed there, with tests, and stay open in the record. The user reviews this merge, and nothing relies on `check` yet. #79 makes the reviews end, by sorting each finding before anything is fixed.
+
 ## Verification
 
 - `python3 -m unittest discover -s skills/codex-review`: all pass.
-- 124 ways to break `verdict.py`, one at a time, each watched to make a test fail, but one: without `status.state <> 'NOT FIXED'` in `STANDING` nothing changes, since a `NOT FIXED` raises its finding anew. It stays, so that the query says what it means. Earlier versions of the list let a few through, each a gap in the tests, closed with a case, or a condition that could never matter, removed.
+- 127 ways to break `verdict.py`, one at a time, each watched to make a test fail, but one: without `status.state <> 'NOT FIXED'` in `STANDING` nothing changes, since a `NOT FIXED` raises its finding anew. It stays, so that the query says what it means. Earlier versions of the list let a few through, each a gap in the tests, closed with a case, or a condition that could never matter, removed.
 - `test_skill_steps.py` follows the skill from the snapshot to `check` with its own blocks, so a step that needs a value no earlier step leaves fails there.
-- This branch's own reviews, from round 6 on, ran the new contract and are in its record. The last round and what `check` printed are in the pull request, since writing them here would be one more commit to review.
+- This branch's own reviews, from round 6 on, ran the new contract and are in its record. They ended after round 18, and its fixes were not reviewed by Codex (§ Review, the end).
