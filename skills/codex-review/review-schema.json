@@ -10,10 +10,11 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "status"],
+        "required": ["id", "status", "note"],
         "properties": {
           "id": {"type": "string", "pattern": "^F[1-9][0-9]{0,8}$"},
-          "status": {"enum": ["FIXED", "NOT FIXED", "FIXED DIFFERENTLY"]}
+          "status": {"enum": ["FIXED", "NOT FIXED", "FIXED DIFFERENTLY"]},
+          "note": {"description": "For NOT FIXED, what is still open and the evidence for it; otherwise what settles it.", "type": "string"}
         }
       }
     },
