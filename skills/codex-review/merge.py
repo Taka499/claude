@@ -9,8 +9,8 @@ A project opts in with .agent-merge.json, committed on develop:
 verify is the project's whole gate, as a list of words, run at the root of a fresh checkout of the merged result, so it
 has to set up what it needs. ask lists further paths, a folder with its slash, whose change still takes the user's go.
 
-verify's own words that name a file are such paths too, and so is the file its runner reads (RUNNERS); list whatever
-else decides what it checks.
+verify's own words that name a file are such paths too, and so are those a known runner reads (RUNNERS). A folder is
+not: it is what the gate checks, and most branches add to it. List whatever else decides what it checks.
 
 It stops at the first condition that does not hold, and says which:
 1. develop's own .agent-merge.json opts the project in. The branch's copy does not count.
@@ -50,9 +50,11 @@ CONFIG = ".agent-merge.json"
 ASK = (CONFIG, ".claude/", ".github/", ".githooks/", ".husky/", "git-hooks/", "secrets/", "CLAUDE.md", "AGENTS.md",
        ".mcp.json", ".gitattributes", ".gitmodules", "CODEOWNERS")
 
-RUNNERS = {"make": "Makefile", "just": "justfile", "tox": "tox.ini", "nox": "noxfile.py", "cargo": "Cargo.toml",
-           **dict.fromkeys(("uv", "pytest"), "pyproject.toml"),
-           **dict.fromkeys(("npm", "npx", "pnpm", "yarn", "bun"), "package.json")}
+# The files in its folder from which a runner takes what to do.
+PYTHON = ("pyproject.toml", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg")
+RUNNERS = {"make": ("GNUmakefile", "makefile", "Makefile"), "just": ("justfile", "Justfile", ".justfile"),
+           "nox": ("noxfile.py",), "cargo": ("Cargo.toml",), "uv": (*PYTHON, "uv.toml"), "pytest": PYTHON, "tox": PYTHON,
+           **dict.fromkeys(("npm", "npx", "pnpm", "yarn", "bun"), ("package.json",))}
 
 
 def gh(repo: str, *args: str) -> str:
@@ -169,7 +171,7 @@ def allowed(args: argparse.Namespace, place: str, base: str, rev: str, merged: s
         '.[] | "\\(.number) \\(.state) \\(.title)"').splitlines()]
     changed = {path for path in git(place, "diff", "--no-renames", "--name-only", "-z", base, merged).split("\0") if path}
     reasons = [f"it changes {path}" for path in touched(changed, config["ask"] + [
-        name for word in config["verify"] for name in (os.path.normpath(word), RUNNERS.get(os.path.basename(word))) if name])]
+        name for word in config["verify"] for name in (os.path.normpath(word), *RUNNERS.get(os.path.basename(word), ()))])]
     if visibility != "PRIVATE":
         reasons.append(f"{name} is not private, so the push publishes")
     if reasons:

@@ -224,7 +224,8 @@ class Merging(test_verdict.Case):
     def test_what_a_runner_reads_decides_the_gate_too(self):
         """Codex round 2 of plan 0047: `make check` is what the Makefile says, and ./x is x."""
         os.makedirs(os.path.join(self.repo, "tools"))
-        for verify, path in ((["make", "check"], "Makefile"), (["npm", "test"], "package.json"),
+        for verify, path in ((["make", "check"], "Makefile"), (["make", "check"], "GNUmakefile"),
+                             (["uv", "run", "pytest"], "pytest.ini"), (["npm", "test"], "package.json"),
                              (["./tools/verify.sh"], "tools/verify.sh")):
             with self.subTest(path):
                 self.opt_in({"verify": verify, "ask": []})
