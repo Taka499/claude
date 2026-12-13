@@ -17,7 +17,7 @@ Two things plan 0044 needs from `/codex-review`:
 
 ## Design
 
-This is the design as of 2026-12-13, after `/codex-review` round 13. `verdict.py`'s docstring states the same rules; § Review says how they came about.
+This is the design as of 2026-12-13, after `/codex-review` round 14. `verdict.py`'s docstring states the same rules; § Review says how they came about.
 
 - **The contract cuts rounds.** The prompt asks for every finding at once, with a severity P1 (must fix), P2 (should fix before merge) or P3 (nit), evidence (a command run and its output, a file:line chain, or a quoted rule) and the smallest fix. A finding without evidence is UNVERIFIED and does not block.
 - **Where:** one SQLite file, `codex-review/rounds.db` in the repository's common git directory. Every worktree shares it, so a coordinator's merge in the main checkout sees a worker's review; nothing is committed or published.
@@ -26,7 +26,7 @@ This is the design as of 2026-12-13, after `/codex-review` round 13. `verdict.py
 - **A round raises a finding** by reporting it as P1 or P2, or by marking an earlier one `NOT FIXED`. Whether `check` could rely on the round does not matter.
 - **One round answers for the branch's tip:** the newest that reviewed it. **Two things close a finding:** a reason for rejecting it, which names every round that raised it, so that a raise nobody read is not swept along; or that one round marking it fixed. What an older round said does not count, so every round is asked about every finding not rejected, those fixed before included, and a fix undone since is seen. `begin` keeps which raises it asked about. That is a fact about the prompt, not a list of what is open, and it is what makes rounds side by side safe: a round cannot close what it was not shown. Silence closes nothing, and neither does a claim that some commit is the fix.
 - **`check` can rely on a round** when its diff starts where the branch leaves the merge target as that now stands, its sandbox held and its answer was in shape. A branch with several merge bases cannot begin a round, since no one diff shows what it would merge.
-- **`check` passes on the very commit Codex reviewed,** when no round is without a result, it can rely on the one that answers for the tip, nothing is open, and the branch merges without conflict. The one way the branch may be ahead of the review is by merges of the base that git completes on its own: `check` repeats each with `git merge-tree` and compares the trees. Otherwise every merge into `develop` by one session would cost all the others a round. What such a merge breaks without a conflict is for the tests on the merged tree, which plan 0044's D1 requires too. It prints the reviewed commit and the two it answers for. It reads one state of the record, and answers for that moment: #79's merge script must merge those two commits, right after.
+- **`check` passes on the very commit Codex reviewed,** when no round is without a result, it can rely on the one that answers for the tip, nothing is open, and the branch merges without conflict. The one way the branch may be ahead of the review is by merges of the base that git completes on its own: `check` repeats each with `git merge-tree` and compares the trees. Otherwise every merge into `develop` by one session would cost all the others a round. What such a merge breaks without a conflict is for the tests on the merged tree, which plan 0044's D1 requires too. It prints the reviewed commit and the two it answers for. It reads one state of the record, and answers for that moment: #79's merge script must merge those two commits, right after, and with `GIT_NO_REPLACE_OBJECTS=1`, as `check` reads them.
 - **An answer off the contract, or a run that ended without one,** raises a finding of its own, `UNREAD`, which only a reason closes, never Codex. What can be read of a malformed entry, a severity and a title, is kept as a finding too, and `raise` puts on record what a person or session reads in the rest.
 - **`INCOMPLETE` is the third verdict,** for a reviewer who could not read all of the change. It counts as off the contract, so `check` never passes on it.
 - **The database numbers the findings,** across the repository. The schema has no number for a new finding, so Codex cannot reuse one.
@@ -182,9 +182,15 @@ The tables gained three columns for this. The two rounds recorded before were ca
 - **F27 (P1), the rest of it:** two `begin` steps at the same instant in one snapshot. The request file is created exclusively.
 - **F32 (P3), wording.** Fixed.
 
+`/codex-review` round 14 (2026-12-13), on `70d32bc`, recorded as R9: CHANGES REQUESTED; SANDBOX HELD. Twenty-five of the twenty-six earlier findings fixed. All the rest accepted:
+
+- **F33 (P1), `git replace` can show another commit under the reviewed one's name.** It takes someone replacing the reviewed commit, but costs one line: `verdict.py` reads the commits themselves, and #79's merge must too.
+- **F31, F34 (P2), untracked files:** the clone's own ignore rules could hide one that was copied, and one staged while the work was being copied was in neither list. `begin` now names the files step 2 copied, and step 2 ends by comparing the work with what it copied.
+- **F35 (P2), `--only` took a path as a pattern.** Now a path is a name.
+
 ## Verification
 
 - `python3 -m unittest discover -s skills/codex-review`: all pass.
-- 110 ways to break `verdict.py`, one at a time, each watched to make a test fail, but one: without `status.state <> 'NOT FIXED'` in `STANDING` nothing changes, since a `NOT FIXED` raises its finding anew. It stays, so that the query says what it means. Earlier versions of the list let a few through, each a gap in the tests, closed with a case, or a condition that could never matter, removed.
+- 117 ways to break `verdict.py`, one at a time, each watched to make a test fail, but one: without `status.state <> 'NOT FIXED'` in `STANDING` nothing changes, since a `NOT FIXED` raises its finding anew. It stays, so that the query says what it means. Earlier versions of the list let a few through, each a gap in the tests, closed with a case, or a condition that could never matter, removed.
 - `test_skill_steps.py` follows the skill from the snapshot to `check` with its own blocks, so a step that needs a value no earlier step leaves fails there.
 - This branch's own reviews, from round 6 on, ran the new contract and are in its record. The last round and what `check` printed are in the pull request, since writing them here would be one more commit to review.
