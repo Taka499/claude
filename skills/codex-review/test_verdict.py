@@ -32,8 +32,21 @@ cat notes.txt
 """
 
 
-def finding(severity: str, title: str = "a bug") -> dict:
-    return {"severity": severity, "title": title, "evidence": "e", "fix": "f"}
+# The task board and gh, as far as verdict.py asks them: the answers of jobs, and which issues there are.
+BOARD = """import json, os, sys
+answers = json.load(open(os.path.join(os.path.dirname(__file__), "answers.json")))
+if sys.argv[2] not in answers: sys.exit("is not a job")
+print(json.dumps({"answer": answers[sys.argv[2]]}))
+"""
+GH = """#!/bin/sh
+[ "$3" -lt 900 ] || { echo "no issue $3" >&2; exit 1; }
+"""
+OPEN = ": (not sorted yet|to fix)"
+THE_BAR = "check never passes while a finding is open\nOut of scope: speed\n"
+
+
+def finding(severity: str, title: str = "a bug", area: str = "other") -> dict:
+    return {"severity": severity, "area": area, "title": title, "evidence": "e", "fix": "f"}
 
 
 def message(*findings: dict, verdict: str | None = None, **statuses: str) -> str:
@@ -56,7 +69,24 @@ class Case(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.temp = temp.name
+        self.tool = os.path.join(self.temp, "skills", "codex-review", "verdict.py")
+        for folder in ("codex-review", "task-board", "bin"):
+            os.makedirs(os.path.join(self.temp, "skills", folder))
+        shutil.copy(VERDICT, self.tool)
+        self.write(os.path.join(self.temp, "skills", "task-board"), "board.py", BOARD)
+        self.write(os.path.join(self.temp, "skills", "bin"), "gh", GH)
+        os.chmod(os.path.join(self.temp, "skills", "bin", "gh"), 0o700)
+        self.env = dict(ENV, PATH=os.path.join(self.temp, "skills", "bin") + os.pathsep + ENV["PATH"])
+        self.bar = os.path.join(self.temp, "bar.txt")
+        self.write(self.temp, "bar.txt", THE_BAR)
+        self.went_on = 500
+        self.jobs()
         self.fresh_repo()
+
+    def jobs(self, **answers: str | None) -> None:
+        """The jobs on the board, and what the user answered: jobs(j7="A", j8=None)."""
+        self.write(os.path.join(self.temp, "skills", "task-board"), "answers.json",
+                   json.dumps({str(n): "A" for n in range(500, 600)} | {name[1:]: said for name, said in answers.items()}))
 
     def fresh_repo(self) -> None:
         self.repo = tempfile.mkdtemp(dir=self.temp)
@@ -89,13 +119,15 @@ class Case(unittest.TestCase):
         self.git("merge", "-q", "--no-edit", branch)
 
     def verdict(self, step: str, *args: str, repo: str | None = None) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, "-I", VERDICT, "--repo", repo or self.repo, step, *args],
-                              env=ENV, capture_output=True, text=True, timeout=60, check=False)
+        return subprocess.run([sys.executable, "-I", self.tool, "--repo", repo or self.repo, step, *args],
+                              env=self.env, capture_output=True, text=True, timeout=60, check=False)
 
     def expect(self, code: int, text: str, *step: str) -> str:
         result = self.verdict(*step)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-        self.assertIn(text, result.stdout + result.stderr)
+        # ": open" stands for either way a finding is still open in the histories below
+        shown = result.stdout + result.stderr
+        self.assertTrue(re.search(re.escape(text).replace(re.escape(": open"), OPEN), shown), f"{text!r} is not in:\n{shown}")
         self.assertNotIn("Traceback", result.stderr)
         return result.stdout
 
@@ -107,10 +139,24 @@ class Case(unittest.TestCase):
         self.git("checkout", "-q", "--detach", self.git("rev-parse", head), repo=os.path.join(snapshot, "repo"))
         return snapshot
 
-    def begin(self, head: str = "HEAD", base: str = "develop") -> str:
+    def begin(self, *more: str, head: str = "HEAD", base: str = "develop", code: int = 0, text: str = "began round") -> str:
+        """As a session does that sorts every finding as a fix, and has the user's word to go on when it is stuck."""
+        shown = self.verdict("show", f"--base={base}", f"--rev={head}").stdout
+        for number, rounds in re.findall(r"^  (F\d+) \[P[12]\] .* \((R[^()]*)\): not sorted yet", shown, re.M):
+            self.fix(rounds.replace(",", ""), number)
+        self.went_on += 1
+        return self.begin_only("--job", str(self.went_on), *more, head=head, base=base, code=code, text=text)
+
+    def begin_only(self, *more: str, head: str = "HEAD", base: str = "develop", code: int = 0,
+                   text: str = "began round") -> str:
         snapshot = self.clone(head)
-        self.expect(0, "began round", "begin", "--snapshot", snapshot, "--base", base)
+        self.expect(code, text, "begin", "--snapshot", snapshot, "--base", base,
+                    *(() if "--bar" in more else ("--bar", self.bar)), *more)
         return snapshot
+
+    def request(self, snapshot: str) -> str:
+        with open(os.path.join(snapshot, "request.txt")) as handle:
+            return handle.read()
 
     def finish(self, snapshot: str, last: str | None, *how: str, code: int = 0, text: str = "",
                sandbox: str | None = "yes") -> str:
@@ -125,11 +171,18 @@ class Case(unittest.TestCase):
             handle.write(content)
 
     def review(self, last: str | None, *how: str, head: str = "HEAD", base: str = "develop") -> str:
-        return self.finish(self.begin(head, base), last, *how)
+        return self.finish(self.begin(head=head, base=base), last, *how)
+
+    def sort(self, round_: str, finding_: str, how: str, *more: str, reason: str = "seen", code: int = 0,
+             text: str = "") -> None:
+        self.expect(code, text, "sort", "--finding", finding_, "--as", how, "--reason", reason, *more,
+                    *(part for number in round_.split() for part in ("--round", number)))
 
     def reject(self, round_: str, finding_: str, reason: str = "intended", code: int = 0, text: str = "") -> None:
-        self.expect(code, text, "reject", "--finding", finding_, "--reason", reason,
-                    *(part for number in round_.split() for part in ("--round", number)))
+        self.sort(round_, finding_, "reject", reason=reason, code=code, text=text)
+
+    def fix(self, round_: str, finding_: str = "F1") -> None:
+        self.sort(round_, finding_, "fix", "--breaks", "correctness")
 
     def check(self, code: int, text: str = "", base: str = "develop") -> None:
         self.expect(code, text, "check", "--base", base)
@@ -138,7 +191,7 @@ class Case(unittest.TestCase):
         self.expect(0, text, "show", "--base", "develop")
 
     def database(self) -> sqlite3.Connection:
-        db = sqlite3.connect(os.path.join(self.repo, ".git", "codex-review", "rounds.db"), isolation_level=None)
+        db = sqlite3.connect(os.path.join(self.repo, ".git", "codex-review", "reviews.db"), isolation_level=None)
         self.addCleanup(db.close)
         return db
 
@@ -154,7 +207,7 @@ class WhatARoundSays(Case):
     def test_lgtm_passes_and_names_the_commits_to_merge(self):
         self.review(LGTM)
         tip = self.git("rev-parse", "feat")
-        self.check(0, f"round R1, on {tip[:12]}: LGTM; nothing open. {tip} may merge into {self.inherited}")
+        self.check(0, f"round R1, on {tip[:12]}: nothing left to fix. {tip} may merge into {self.inherited}")
 
     def test_the_verdict_comes_from_the_final_message_not_the_log(self):
         """The log holds a command's output that imitates an LGTM message."""
@@ -171,7 +224,7 @@ class WhatARoundSays(Case):
             "a verdict that is a list": json.dumps(dict(good, verdict=["LGTM"])),
             "findings not a list": json.dumps(dict(good, findings={})),
             "an unknown severity": message(finding("CRITICAL")),
-            "a finding missing its fix": message({"severity": "P1", "title": "t", "evidence": "e"}),
+            "a finding missing its fix": message({"severity": "P1", "area": "other", "title": "t", "evidence": "e"}),
             "a finding that numbers itself": message(dict(finding("P3"), id="F1")),
             "a field that is not text": message(dict(finding("P3"), title=["t"])),
             "a status for no number": message(F0="FIXED"),
@@ -192,7 +245,7 @@ class WhatARoundSays(Case):
             with self.subTest(name):
                 self.assertIn("INCONCLUSIVE", self.review(text))
                 self.check(1, f"round R{number}: inconclusive")
-                unread = re.findall(r"\[UNREAD\] the answer of round (R\d+) is off its contract, so read it whole: .*: open",
+                unread = re.findall(r"\[UNREAD\] the answer of round (R\d+) is off its contract, so read it whole: .*: not sorted yet",
                                     self.verdict("show", "--base", "develop").stdout)
                 self.assertEqual(unread, [f"R{n}" for n in range(2, number + 1)])
 
@@ -259,7 +312,7 @@ class WhatARoundReviewed(Case):
                                      (self.clone(), "__missing__", "is not a commit"),
                                      (self.temp + "/none", "develop", "no snapshot folder")):
             with self.subTest(text):
-                self.expect(1, text, "begin", "--snapshot", snapshot, f"--base={base}")
+                self.expect(1, text, "begin", "--snapshot", snapshot, f"--base={base}", "--bar", self.bar)
 
     def test_a_commit_made_after_the_review_needs_one(self):
         """Codex round 5: an LGTM on A let B, which nobody reviewed, merge too."""
@@ -356,7 +409,7 @@ class WhatARoundReviewed(Case):
         self.commit("more")
         self.git("switch", "-q", "feat")
         self.commit("more")
-        self.expect(1, "2 merge bases", "begin", "--snapshot", self.clone(), "--base", "develop")
+        self.begin_only(code=1, text="2 merge bases")
 
     def test_reviews_no_merge_relies_on_get_the_request_and_no_round(self):
         """Uncommitted work, some paths, a repository with no commit: the same prompt, and nothing to merge on."""
@@ -419,8 +472,8 @@ class HowARoundEnded(Case):
         self.review(LGTM)
         self.check(1, "F1 [UNREAD] round R2 ended without an answer, so read its log (R2): open")
         self.expect(0, "raised F2 [P1] seen in the log, as a finding of round R2", "raise", "--round", "R2", "--severity",
-                    "P1", "--title", "seen in the log", "--evidence", "log line 9", "--fix", "do x")
-        self.expect(0, "F2 [P1] seen in the log\n  evidence: log line 9\n  fix proposed: do x", "show", "--round", "R2")
+                    "P1", "--area", "other", "--title", "seen in the log", "--evidence", "log line 9", "--fix", "do x")
+        self.expect(0, "F2 [P1] seen in the log\n  area: other\n  evidence: log line 9\n  fix proposed: do x", "show", "--round", "R2")
         self.reject("R2", "F1", "read it: F2 is all there was")
         self.check(1, "F2 [P1] seen in the log (R2): open")
         self.review(message(F2="FIXED"))
@@ -500,20 +553,18 @@ class WhatStaysOpen(Case):
         self.review(message(F1="FIXED DIFFERENTLY"))
         self.check(0)
 
-    def test_a_fix_undone_after_its_review(self):
-        """Codex rounds 5 and 6: fixed at B, undone at C. C is reviewed, and asked about F1 again."""
+    def test_a_fix_stays_fixed_for_the_rounds_that_follow(self):
+        """Plan 0047, in place of plan 0046's rule that each round is asked again: what undoes a fix is for the tests."""
         self.review(P1)
         self.commit("B, the fix")
         self.review(message(F1="FIXED"))
         self.check(0, "F1 [P1] a bug (R1): fixed")
-        self.commit("C, which undoes it")
+        self.commit("C")
         self.check(3)
-        self.assertIn("F1: no status, so it stays open", self.review(LGTM))
-        self.check(1, "F1 [P1] a bug (R1): open")
-        self.review(message(F1="NOT FIXED"))
-        self.check(1, "F1 [P1] a bug (R1, R4): open")
-        self.review(message(F1="FIXED"))
-        self.check(0)
+        asked = self.begin()
+        self.assertNotIn("F1", self.request(asked))
+        self.finish(asked, LGTM)
+        self.check(0, "F1 [P1] a bug (R1): fixed")
 
     def test_rounds_side_by_side(self):
         """Codex rounds 4 and 5: whichever is recorded first, neither hides nor closes what the other found."""
@@ -711,7 +762,7 @@ class WhatStaysOpen(Case):
             handle.write(self.git("rev-parse", "feat") + "\n")
         self.check(1, "cut short")
         self.expect(1, "cut short", "show", "--base", "develop")
-        self.assertNotEqual(self.verdict("begin", "--snapshot", snapshot, "--base", "develop").returncode, 0)
+        self.assertNotEqual(self.verdict("begin", "--snapshot", snapshot, "--base", "develop", "--bar", self.bar).returncode, 0)
 
     def test_each_rejection_keeps_its_reason(self):
         """Codex round 18: show gave the last reason for both."""
@@ -750,7 +801,7 @@ class WhatStaysOpen(Case):
         self.commit("a file", x="1")
         snapshot = self.clone()
         self.git("config", "diff.orderFile", "/nonexistent/order", repo=os.path.join(snapshot, "repo"))
-        self.expect(1, "/nonexistent/order", "begin", "--snapshot", snapshot, "--base", "develop")
+        self.expect(1, "/nonexistent/order", "begin", "--snapshot", snapshot, "--base", "develop", "--bar", self.bar)
         self.state("none reviewed it")
 
     def test_check_and_show_write_nothing_into_the_repository(self):
@@ -777,10 +828,10 @@ class WhatStaysOpen(Case):
         self.git("commit", "-q", "-m", "its next commit")
         snapshot = self.clone()
         self.assertEqual(self.git("diff", "develop", "feat"), "")
-        self.expect(1, "changes a submodule", "begin", "--snapshot", snapshot, "--base", "develop")
+        self.expect(1, "changes a submodule", "begin", "--snapshot", snapshot, "--base", "develop", "--bar", self.bar)
         self.git("rm", "-q", "--cached", "lib")
         self.git("commit", "-q", "-m", "or its end")
-        self.expect(1, "changes a submodule", "begin", "--snapshot", self.clone(), "--base", "develop")
+        self.expect(1, "changes a submodule", "begin", "--snapshot", self.clone(), "--base", "develop", "--bar", self.bar)
 
     def test_a_snapshot_has_one_request(self):
         """Codex round 12: a partial review begun in a round's snapshot replaced its request, and passed as that round."""
@@ -819,7 +870,7 @@ class WhatStaysOpen(Case):
         self.review(P1)
         self.git("switch", "-q", "-c", "other")
         self.commit("more")
-        running = self.begin("other"), self.begin("other")
+        running = self.begin(head="other"), self.begin(head="other")
         self.git("switch", "-q", "feat")
         self.reject("R1", "F1", "intended")
         for snapshot in running:
@@ -901,7 +952,194 @@ class Rejections(Case):
             with self.subTest(text, finding=finding_):
                 self.reject(round_, finding_, reason, code=code, text=text)
         self.reject("R1", "F1")
-        self.reject("R1", "F1", "another", code=1, text="already rejected")
+        self.reject("R1", "F1", "another", code=1, text="already left or rejected")
+
+
+class Sorting(Case):
+
+    def test_nothing_is_fixed_before_everything_is_sorted(self):
+        self.review(message(finding("P1", "one"), finding("P2", "two"), finding("P3", "three")))
+        self.fix("R1", "F1")
+        self.commit("a fix")
+        self.begin_only(code=1, text="sort these first:\n  F2 [P2] two (R1): not sorted yet\n")
+        self.sort("R1", "F2", "leave", "--issue", "12")
+        self.begin_only()
+
+    def test_a_review_ends_with_findings_left(self):
+        """The point of plan 0047: nothing left to fix, not nothing found, and no further round."""
+        self.review(message(finding("P1", "wrong"), finding("P2", "later")))
+        self.reject("R1", "F1", "line 9 guards it")
+        self.check(1, "F2 [P2] later (R1): not sorted yet")
+        self.sort("R1", "F2", "leave", "--issue", "#12", reason="nothing in the bar asks for it")
+        self.check(0, "F2 [P2] later (R1): left, #12: nothing in the bar asks for it")
+        self.check(0, "F1 [P1] wrong (R1): rejected, line 9 guards it")
+
+    def test_a_fix_says_what_it_breaks(self):
+        self.review(P1)
+        self.sort("R1", "F1", "fix", "--breaks", "it could be faster", code=1, text="not in the bar")
+        for breaks in ("never passes  while a finding", "correctness", "security"):
+            self.sort("R1", "F1", "fix", "--breaks", breaks)
+        self.check(1, "F1 [P1] a bug (R1): to fix, seen")
+
+    def test_a_dangerous_finding_is_not_left_without_the_user(self):
+        self.jobs(j7="A", j8=None, j9="decline")
+        for number, area in enumerate(("security", "auth", "data-loss"), 1):
+            self.finish(self.begin(), message(finding("P2", area, area)))
+            leave = (f"R{number}", f"F{number}", "leave", "--issue", "12")
+            self.sort(*leave, code=1, text=f"its area is {area}, so this takes the user's answer")
+            self.sort(*leave, "--job", "8", code=1, text="the user has not answered it")
+            self.sort(*leave, "--job", "9", code=1, text="the user has declined it")
+            self.sort(*leave, "--job", "6", code=1, text="job #6: is not a job")
+            self.sort(*leave, "--job", "7")
+            self.state(f"left, #12: seen (#7: A)")
+        self.check(0)
+
+    def test_a_finding_whose_area_codex_left_out_is_taken_as_dangerous(self):
+        self.review(message({"severity": "P1", "title": "t", "evidence": "e", "fix": "f"}))
+        self.sort("R1", "F1", "leave", "--issue", "12", code=1, text="its area is not given")
+
+    def test_an_asked_finding_waits_for_the_answer_to_its_own_job(self):
+        self.jobs(j7=None, j8="A")
+        self.review(P1)
+        self.sort("R1", "F1", "ask", "--issue", "7", reason="which of two")
+        self.check(1, "F1 [P1] a bug (R1): waits for the user, #7: which of two")
+        self.sort("R1", "F1", "reject", code=1, text="it waits for the user's answer in job #7")
+        self.sort("R1", "F1", "reject", "--job", "8", code=1, text="in job #7")
+        self.sort("R1", "F1", "reject", "--job", "7", code=1, text="has not answered it")
+        self.jobs(j7="B")
+        self.sort("R1", "F1", "reject", "--job", "7")
+        self.check(0, "rejected, seen (#7: B)")
+
+    def test_an_issue_must_exist(self):
+        self.review(P1)
+        for how in ("leave", "ask"):
+            self.sort("R1", "F1", how, "--issue", "901", code=1, text="issue #901: no issue 901")
+
+    def test_a_settled_finding_raised_again_is_not_settled_alone(self):
+        self.jobs(j7="A")
+        self.review(message(finding("P1", "wrong"), finding("P2", "later")))
+        self.reject("R1", "F1", "line 9 guards it")
+        self.sort("R1", "F2", "leave", "--issue", "12")
+        self.commit("more")
+        asked = self.begin()
+        self.assertIn("Findings already settled", self.request(asked))
+        self.assertIn("F1 [P1] wrong (R1): rejected, line 9 guards it\n  F2 [P2] later (R1): left, #12: seen\n",
+                      self.request(asked))
+        self.finish(asked, message(F1="NOT FIXED", F2="FIXED"))
+        self.check(1, "F1 [P1] wrong (R2): not sorted yet")
+        self.reject("R2", "F1", code=1, text="raised it again after it was settled, so this takes the user's answer")
+        self.sort("R2", "F1", "leave", "--issue", "12", code=1, text="raised it again")
+        self.fix("R2")
+        self.sort("R2", "F1", "reject", "--job", "7")
+        self.check(0, "F2 [P2] later (R1): left")
+
+    def test_what_a_round_said_of_a_settled_finding_fixes_nothing_later(self):
+        """R2 calls the rejected F1 FIXED. Raised again and sorted as a fix, it waits for a round that was asked."""
+        self.review(P1)
+        self.reject("R1", "F1")
+        a, b = self.begin(), self.begin()
+        self.finish(a, message(F1="NOT FIXED"))
+        self.finish(b, message(F1="FIXED"))
+        self.fix("R2")
+        self.check(1, "F1 [P1] a bug (R2): to fix")
+
+    def test_an_unread_answer_is_only_rejected(self):
+        self.review(json.dumps(OFF))
+        self.sort("R1", "F1", "leave", "--issue", "12", code=1, text="raise what you find in it")
+
+
+class Following(Case):
+
+    def test_a_later_round_reads_only_what_changed(self):
+        self.review(message(finding("P1", "one"), finding("P2", "two")))
+        first = self.git("rev-parse", "HEAD")
+        self.fix("R1", "F1")
+        self.sort("R1", "F2", "leave", "--issue", "12")
+        head = self.commit("the fix")
+        asked = self.begin_only(text=f"from {first[:12]} (what changed since R1); fixes asked about: 1")
+        self.assertIn(f"--no-textconv {first} {head}`, the whole of it", self.request(asked))
+        self.assertIn(f"after {first[:12]}, which round R1 reviewed", self.request(asked))
+        self.assertRegex(self.request(asked), r"(?s)to be fixed\..*F1 \[P1\] one\n.*already settled.*F2 \[P2\] two")
+        self.finish(asked, message(F1="FIXED"))
+        self.check(0)
+
+    def test_every_round_behind_has_to_count(self):
+        """develop takes part of the branch, so R1 and R2 no longer start where the branch leaves it."""
+        self.review(LGTM)
+        self.commit("more")
+        self.review(LGTM)
+        self.check(0)
+        self.git("branch", "-f", "develop", "feat~1")
+        self.check(1, "would change what it did not see")
+        self.commit("and more")
+        self.begin_only(text="(the whole branch)")
+
+    def test_what_a_round_cannot_follow(self):
+        """One that does not count, one on this very commit, one judged by another bar, one with no result."""
+        self.write(self.temp, "bar2.txt", "another bar")
+        for name, last, how in (("not held", LGTM, ("--not-held", "x")), ("off", json.dumps(OFF), ()),
+                                ("the same commit", LGTM, ()), ("another bar", LGTM, ()), ("no result", None, ())):
+            with self.subTest(name):
+                self.fresh_repo()
+                snapshot = self.begin()
+                if last:
+                    self.finish(snapshot, last, *how)
+                if name != "the same commit":
+                    self.commit("more")
+                self.begin_only(*(("--bar", os.path.join(self.temp, "bar2.txt")) if name == "another bar" else ()),
+                                text="(the whole branch)")
+
+    def test_a_round_follows_past_one_that_does_not_count(self):
+        self.review(LGTM)
+        self.commit("more")
+        self.review(LGTM, "--not-held", "x")
+        self.begin_only(text="(what changed since R1)")
+
+    def test_the_bar_is_written_first_and_kept(self):
+        snapshot = self.clone()
+        self.expect(1, "write the bar first", "begin", "--snapshot", snapshot, "--base", "develop")
+        self.write(self.temp, "blank.txt", " \n")
+        for name in ("blank.txt", "none.txt"):
+            self.expect(1, "there is no bar in", "begin", "--snapshot", snapshot, "--base", "develop", "--bar",
+                        os.path.join(self.temp, name))
+        self.expect(0, "began", "begin", "--snapshot", snapshot, "--base", "develop", "--bar", self.bar)
+        self.assertIn(THE_BAR, self.request(snapshot))
+        self.finish(snapshot, LGTM)
+        self.commit("more")
+        snapshot = self.clone()
+        self.expect(0, "since R1", "begin", "--snapshot", snapshot, "--base", "develop")
+        self.assertIn(THE_BAR, self.request(snapshot))
+
+
+class WhereItStops(Case):
+
+    def test_a_round_that_closed_none_of_its_fixes(self):
+        self.jobs(j7="A", j8=None, j9="B")
+        self.review(message(finding("P1", "one"), finding("P1", "two")))
+        self.commit("a fix")
+        self.review(message(F1="FIXED", F2="NOT FIXED"))
+        self.fix("R1 R2", "F2")
+        self.commit("another")
+        self.finish(self.begin_only(), LGTM)
+        self.commit("and another")
+        for more, text in (((), "no progress: round R3 closed none of the 1 it was asked about"),
+                           ((), "F2 [P1] two (R1, R2): to fix"), (("--job", "8"), "has not answered it")):
+            self.begin_only(*more, code=1, text=text)
+        self.finish(self.begin_only("--job", "7"), LGTM)
+        self.commit("still another")
+        self.begin_only("--job", "7", code=1, text="Job #7 let an earlier round begin")
+        self.finish(self.begin_only("--job", "9"), message(F2="FIXED"))
+        self.check(0)
+
+    def test_the_hard_bound(self):
+        self.jobs(j7="A")
+        for _ in range(10):
+            self.commit("more")
+            self.finish(self.begin_only(), LGTM)
+        self.check(0)
+        self.commit("more")
+        self.begin_only(code=1, text="not converged: 10 rounds. The user decides")
+        self.begin_only("--job", "7")
 
 
 class TheRecord(Case):
@@ -923,7 +1161,7 @@ class TheRecord(Case):
         self.review(message(F1="NOT FIXED"))
         self.reject("R1 R2", "F1")
         db = self.database()
-        for table in ("round", "result", "finding", "offered", "status", "rejection"):
+        for table in ("round", "result", "finding", "offered", "status", "sorting"):
             for change in (f"delete from {table}", f"update {table} set rowid = 99"):
                 with self.subTest(change), self.assertRaisesRegex(sqlite3.Error, "only grows"):
                     db.execute(change)
@@ -939,7 +1177,7 @@ class TheRecord(Case):
                 _, error = run.communicate(timeout=60)
                 self.assertEqual(run.returncode, 0, error)
 
-        at_once("begin", "--base", "develop")
+        at_once("begin", "--base", "develop", "--bar", self.bar)
         for snapshot in snapshots:
             for name, content in (("review.txt", CODEX_LOG), ("last.txt", P1), ("sandbox.txt", "yes"),
                                   ("written.txt", "/a/file\nLISTED\n")):
@@ -951,6 +1189,7 @@ class TheRecord(Case):
         """Codex round 6: between two reads of check, one session began a round and another rejected the last finding,
         so check saw the rejection without the round. Here the first read waits for both."""
         self.review(P1)
+        self.fix("R1")
         snapshot = self.clone()
         script = """
 import runpy, subprocess, sys
@@ -959,7 +1198,7 @@ rounds_of = verdict["rounds_of"]
 def then_others_write(*args):
     rounds = rounds_of(*args)
     for step in (["begin", "--snapshot", sys.argv[3], "--base", "develop"],
-                 ["reject", "--round", "R1", "--finding", "F1", "--reason", "x"]):
+                 ["sort", "--as", "reject", "--round", "R1", "--finding", "F1", "--reason", "x"]):
         others.append(subprocess.Popen([sys.executable, "-I", sys.argv[1], "--repo", sys.argv[2], *step]))
     for other in others:
         try:
@@ -977,13 +1216,13 @@ sys.exit(code)
         result = subprocess.run([sys.executable, "-c", script, VERDICT, self.repo, snapshot], env=ENV,
                                 capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("F1 [P1] a bug (R1): open", result.stderr)
+        self.assertIn("F1 [P1] a bug (R1): to fix", result.stderr)
 
     def test_a_damaged_or_newer_record_stops_every_step(self):
         self.review(LGTM)
         self.database().execute("pragma user_version = 2")
         self.check(1, "version 2")
-        with open(os.path.join(self.repo, ".git", "codex-review", "rounds.db"), "w") as handle:
+        with open(os.path.join(self.repo, ".git", "codex-review", "reviews.db"), "w") as handle:
             handle.write("not a database" * 100)
         self.check(1, "the review record")
 
@@ -1003,14 +1242,17 @@ sys.exit(code)
         self.expect(1, "no result of a round R9", "show", "--round", "R9")
         self.review(P1)
         for number in ("R9", "R1"):
-            self.expect(1, "whose answer had to be read by hand", "raise", "--round", number, "--severity", "P1",
+            self.expect(1, "whose answer had to be read by hand", "raise", "--round", number, "--severity", "P1", "--area", "other",
                         "--title", "t", "--evidence", "e", "--fix", "f")
 
     def test_bad_usage_is_its_own_status(self):
         for step in (("check",), ("show",), ("begin", "--snapshot", "x"), ("record", "--snapshot", "x"),
                      ("record", "--snapshot", "x", "--not-held", " "),
-                     ("reject", "--round", "1", "--finding", "F1", "--reason", "x"),
-                     ("raise", "--round", "R1", "--severity", "P3", "--title", "t", "--evidence", "e", "--fix", "f")):
+                     ("sort", "--as", "reject", "--round", "1", "--finding", "F1", "--reason", "x"),
+                     *(("sort", "--round", "R1", "--finding", "F1", "--reason", "x", "--as", *how) for how in (
+                         ("fix",), ("leave",), ("ask",), ("reject", "--issue", "1"), ("leave", "--issue", "1", "--breaks", "x"),
+                         ("fix", "--breaks", "x", "--issue", "1"), ("later",))),
+                     ("raise", "--round", "R1", "--severity", "P3", "--area", "other", "--title", "t", "--evidence", "e", "--fix", "f")):
             with self.subTest(step):
                 self.assertEqual(self.verdict(*step).returncode, 2)
 

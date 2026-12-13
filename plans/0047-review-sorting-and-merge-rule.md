@@ -1,6 +1,6 @@
 # Plan: reviews that end — sort findings before fixing, then merge on `check`
 
-Issue #79; plan 0044 step 3. Draft, 2026-12-14. Built on plan 0046's record.
+Issue #79; plan 0044 step 3. 2026-12-14. Built on plan 0046's record.
 
 ## Why
 
@@ -20,7 +20,7 @@ as a fix. A count of rounds limits cost and approves nothing.
 
 **1. The bar is written first.** `begin --bar FILE` is required for a registered round: acceptance criteria, what must
 stay true, what is out of scope. Its text is kept with the round and goes into the prompt. A later round of the branch
-uses the same bar; a changed one is shown as changed by `check`.
+keeps it; a changed bar starts again with a round over the whole branch.
 
 **2. Every P1 and P2 is sorted before anything is fixed.** One command, `sort --finding F --as …`, replaces `reject`:
 
@@ -37,16 +37,19 @@ P3 and UNVERIFIED are listed and never block.
 by Codex. `leave` is refused for the first three unless it cites a job the user answered.
 
 **4. Later rounds are small.** The first round reviews the whole branch. `begin` then gives a later round only the diff
-since the last round it can rely on, the findings sorted as fix, and the list of those left and rejected with reasons.
+since the last round that counts, the findings sorted as fix, and the list of those left and rejected with reasons.
 `check` follows that chain back to the whole-branch round, so every commit that merges was in some round's diff. A
-finding once marked fixed stays fixed; tests guard against a fix undone later.
+finding once marked fixed stays fixed; tests guard against a fix undone later. Once the base is merged in and more
+work follows, or on the same commit again, the round reads the whole branch: no small diff would show only this
+branch's work.
 
 **5. How it ends.**
 - **LGTM:** the last round covers the tip, and nothing is sorted as fix or ask, or unsorted.
 - **No progress:** `begin` refuses when the last round closed none of the findings it was given to check.
-- **Disputed:** Codex may answer DISPUTED for a left or rejected finding. It can then only be sorted as fix or ask.
+- **Disputed:** Codex may give NOT FIXED for a left or rejected finding. It can then only be sorted as fix or ask.
 - **Not converged:** `begin` refuses round 11.
-After the last three, going on needs a job the user answered.
+After the last three, going on needs a job the user answered. `verdict.py` asks the task board's own helper, which checks
+that the words are the user's; a project without a board stops there, and the user takes over.
 
 **6. The merge rule.** An opted-in project's merge script merges into `develop` without the user's go when: `check`
 passes on the branch's newest pushed commit; the project's verify is green on the merged tree; no job is open on the
@@ -62,7 +65,8 @@ rule.
 
 ## Steps
 
-1. Record: `sort`, the bar, `area`, the new tables; an existing record is extended, not rebuilt.
+1. Record: `sort`, the bar, `area`, the new tables, in a new file, `reviews.db`. Plan 0046's `rounds.db` is left as it
+   is: its rounds have no bar, so none could count.
 2. Rounds: later diffs, the chain in `check`, the three refusals in `begin`.
 3. `SKILL.md`: sorting becomes step 5; the text it replaces goes.
 4. The merge rule: the opt-in, the line in `CLAUDE.md`.

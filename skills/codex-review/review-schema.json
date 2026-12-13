@@ -5,7 +5,7 @@
   "required": ["earlier", "findings", "verdict"],
   "properties": {
     "earlier": {
-      "description": "One entry for each earlier finding the prompt lists, by its number there, and for no other. One left out stays open. Empty when the prompt lists none.",
+      "description": "One entry for each earlier finding the prompt lists as to be fixed, by its number there. One left out stays open. A settled finding only when you have evidence against its reason. Otherwise empty.",
       "type": "array",
       "items": {
         "type": "object",
@@ -24,9 +24,10 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["severity", "title", "evidence", "fix"],
+        "required": ["severity", "area", "title", "evidence", "fix"],
         "properties": {
           "severity": {"enum": ["P1", "P2", "P3", "UNVERIFIED"]},
+          "area": {"description": "What the finding puts at risk. Other when it is none of the first three.", "enum": ["security", "auth", "data-loss", "other"]},
           "title": {"type": "string"},
           "evidence": {"type": "string"},
           "fix": {"type": "string"}

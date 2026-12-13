@@ -76,6 +76,9 @@ class Steps(unittest.TestCase):
         subprocess.run(["git", "-C", self.repo, "switch", "-q", "-c", "feat"], env=self.env, check=True)
         self.commit("the change")
         snapshot = self.step("git clone -q --no-hardlinks").strip()
+        self.step("--base <base>", snapshot=snapshot, code=1)  # no bar yet
+        with open(os.path.join(snapshot, "bar.txt"), "w") as handle:
+            handle.write("it works")
         self.assertIn("began round R1", self.step("--base <base>", snapshot=snapshot))
         self.intent(snapshot)
         self.step("codex exec --sandbox read-only -c", snapshot=snapshot,
@@ -86,6 +89,9 @@ class Steps(unittest.TestCase):
         self.assertNotIn("refs/", self.step("-cnewer", snapshot=snapshot))
         self.assertIn("recorded round R1", self.step("record --snapshot", snapshot=snapshot))
         self.assertEqual(self.verdict("check", "--base", "develop").returncode, 0)
+        self.commit("a fix")
+        snapshot = self.step("git clone -q --no-hardlinks").strip()
+        self.assertIn("what changed since R1", self.step("--base <base>", snapshot=snapshot))
 
     def test_the_listing_covers_the_git_directory_of_a_worktree(self):
         """Codex round 8: in a linked worktree .git is a file, so a commit made there left no trace in the listing."""

@@ -1,15 +1,20 @@
-"""Keep each /codex-review round where a merge script can ask whether Codex's review leaves anything open.
+"""Keep each /codex-review round where a merge script can ask whether the review of a branch is finished.
 
-    verdict.py --repo R begin --snapshot DIR --base BASE
+    verdict.py --repo R begin --snapshot DIR --base BASE [--bar FILE] [--job N]
         step 2, just before Codex runs: register the round (R3) and write DIR/request.txt, the fixed part of its prompt
-    verdict.py --repo R begin --snapshot DIR (--uncommitted [--only PATH...] | --base BASE --only PATH...)
+    verdict.py --repo R begin --snapshot DIR (--uncommitted [--only PATH...] | --base BASE --only PATH...) [--bar FILE]
         the same request for a review no merge relies on: the work not committed yet, or some paths; none is registered
     verdict.py --repo R record --snapshot DIR (--held [--moved-ref REF]... | --not-held WHY) [--no-answer]
         step 4b: save the round's result; prints its findings with their numbers (F12)
-    verdict.py --repo R raise --round R3 --severity P1 --title T --evidence E --fix F
+    verdict.py --repo R raise --round R3 --severity P1 --area other --title T --evidence E --fix F
         a blocking finding read by hand in R3's answer or log, which an UNREAD finding asked for
-    verdict.py --repo R reject --finding F12 --round R3 [--round R5]... --reason WHY
-        step 5: a blocking finding that will not be fixed; the rounds are all those that raised it
+    verdict.py --repo R sort --finding F12 --round R3 [--round R5]... --as HOW --reason WHY
+        step 5, before anything is fixed; the rounds are all those that raised it and are not settled. HOW is one of:
+        fix --breaks WHAT   WHY says what reproduced it; WHAT quotes the bar, or is `correctness` or `security`
+        leave --issue N     true, but breaks nothing written down: filed as issue N
+        reject              wrong, or read (UNREAD): WHY is the evidence
+        ask --issue N       outside the bar: filed for the user as job N, and open until it is sorted again
+        --job N             the job whose answer by the user allows a sorting that needs one (below)
     verdict.py --repo R check --base BASE [--rev REV]
         may REV merge into BASE, as far as Codex's review goes?
     verdict.py --repo R show --base BASE [--rev REV]  |  show --round R3
@@ -17,34 +22,41 @@
 
 BASE is what the branch merges into. DIR is the snapshot folder of /codex-review: DIR/repo the clean clone Codex reads,
 DIR/last.txt its final message (`codex exec -o`, in the shape of review-schema.json), DIR/review.txt its log and
-DIR/sandbox.txt step 4's sandbox check.
+DIR/sandbox.txt step 4's sandbox check. The bar is what the change must do and keep true, and what is out of scope,
+written before the first round; a later round takes it from the one before.
 
-The record is one SQLite file, codex-review/rounds.db in R's common git directory, so every worktree shares it and
+The record is one SQLite file, codex-review/reviews.db in R's common git directory, so every worktree shares it and
 nothing is committed. Each step saves all of its rows or none. Rows are only ever added: the database refuses an
 update or a delete. The verdict and findings come from the final message, which Codex writes itself, never from the
 log, where command output could imitate them.
 
-What is open is never stored; every step works it out from the rounds (`standing`):
+A review ends when no finding is left to fix, not when Codex finds nothing. What is open is never stored; every step
+works it out from the rounds (`standing`):
 - The rounds are those that reviewed a commit REV would bring into BASE, on a branch merged into it included. The one
   that answers for REV is the newest that reviewed REV itself, or what REV is but for merges of BASE that git makes on
   its own, with no hand in them (`covered`).
+- A round FOLLOWS the newest earlier one that counts, on an older commit of the branch, with the same start and the same
+  bar: it reads only what changed since, and is asked only about the fixes. With none to follow, it reads the whole
+  branch. So the rounds behind the one that answers for REV (`chain`) have between them read all that would merge.
 - A round RAISES a finding by reporting it as P1 or P2, or by marking an earlier one NOT FIXED. An answer that is not
   wholly in the schema's shape, or a run that ended without one, raises one more, UNREAD: something in it may have been
   lost, so it has to be read.
-- A finding is closed by a reason for rejecting it, which covers the raises it names and no later one, or by the round
-  that answers for REV marking it FIXED (or FIXED DIFFERENTLY), having been asked about every raise of it. Every round
-  is asked about all that are not rejected, so a fix undone since is seen. Nothing else closes one: not silence, not
-  what an older round said, not a claim that a commit fixes it.
-`check` passes when no round has begun without a result; the round that answers for REV held its sandbox, was in
-shape, and reviewed the diff from where the branch leaves BASE as BASE now stands (`why_not`); no finding is open; and
-REV merges into BASE without conflict. It answers for the moment it runs: merge at once, and the commits it names.
+- A raise is settled by being left or rejected, or, sorted as a fix, by a round of the chain marking it FIXED (or FIXED
+  DIFFERENTLY), having been asked about it. Nothing else settles one.
+`check` passes when no round has begun without a result; each round of the chain held its sandbox, was in shape, and
+started from where the branch leaves BASE as BASE now stands (`why_not`); every raise is settled; and REV merges into
+BASE without conflict. It answers for the moment it runs: merge at once, and the commits it names.
+
+What a session cannot decide alone needs --job, a job on the task board that the user has answered: to leave a finding
+Codex places in security, auth or data-loss; to leave or reject one that Codex raised again after it was settled; to
+sort one that was asked; and to begin a round after one that closed none of its fixes, or after ROUNDS of them.
 
 It resists honest mistakes, rounds run side by side, interrupted steps and answers off the schema. It is not
 tamper-proof against a process that rewrites the record or the snapshot on purpose, and a rewritten history (an amend,
 a rebase) starts the branch's review afresh.
 
 Exit status: 0 done or passing; 1 refused, or `check` failing, with the reason; 2 bad usage; 3 `check` found no round
-of REV itself. Plan 0046, issue #78.
+of REV itself. Plans 0046 and 0047, issues #78 and #79.
 """
 from __future__ import annotations
 
@@ -64,21 +76,27 @@ from typing import TextIO
 SEVERITIES = ("P1", "P2", "P3", "UNVERIFIED")
 STATES = ("FIXED", "NOT FIXED", "FIXED DIFFERENTLY")
 VERDICTS = ("LGTM", "CHANGES REQUESTED", "INCOMPLETE")
+AREAS = ("security", "auth", "data-loss", "other")
+HOWS = ("fix", "leave", "reject", "ask")
 TEXTS = ("title", "evidence", "fix")
+ROUNDS = 10  # of one branch; a further one needs the user
 NUMBER = r"[1-9][0-9]{0,8}"
 NONE_COVERS = 3
+BOARD = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "task-board", "board.py")
 
 REQUEST = """\
 Review ONLY the change described below in this repository ({where}).
 To see it: {how}. Read surrounding files for context. Do NOT modify anything, and do not commit.
 
-Report every finding in this one pass, and with each one every other place the same mistake occurs.
-Give each a severity: P1 (must fix), P2 (should fix before merge) or P3 (a nit).
+{scope}
+
+Give each finding a severity: P1 (must fix), P2 (should fix before merge) or P3 (a nit); and an area: security, auth,
+data-loss, or other.
 For each, evidence: a command you ran and what it printed, a chain of file:line references that proves it, or a rule
 quoted from the repository; and fix: the smallest change that resolves it. A finding you cannot back with evidence has
 severity UNVERIFIED, and does not block.
 
-{earlier}
+{bar}{earlier}
 
 Your final answer is JSON in the schema you were given. Set verdict to INCOMPLETE when you could not read all of the
 change: the command above failed or was cut short, or the change points to something you do not have, such as a
@@ -92,20 +110,36 @@ GIT = ("git", "-c", "core.commitGraph=false", "-c", "advice.graftFileDeprecated=
 # Whatever the repository's settings hide is shown, and a path is a name, not a pattern.
 DIFF = "git --literal-pathspecs diff --ignore-submodules=none --no-ext-diff --no-textconv"
 STATUS = "git --literal-pathspecs status --short --untracked-files=all"
+WHOLE = "Report every finding in this one pass, and with each one every other place the same mistake occurs."
+FOLLOWING = """\
+This is a later round. The change above is only what came after {head}, which round R{id} reviewed; what came before it
+has been read. Judge two things: whether each fix asked about below resolves its finding, and whether these changes
+break anything. Report as a new finding only what these changes introduce, all of it in this one pass."""
+BAR = """THE BAR this change is judged by, written before the review. P1 and P2 are for what breaks it, or is a bug in
+correctness or security; what is merely better otherwise is P3.
+{bar}
+
+"""
 NO_EARLIER = "There are no earlier findings: leave `earlier` empty."
-EARLIER = """Earlier findings of this branch. Give each its status under `earlier`, by its number: FIXED, NOT FIXED or FIXED
-DIFFERENTLY, with a note: what is still open and the evidence for it, or what settles it. One you see as still open is
-NOT FIXED there, not a new finding.
+EARLIER = """Earlier findings of this branch to be fixed. Give each its status under `earlier`, by its number: FIXED, NOT FIXED
+or FIXED DIFFERENTLY, with a note: what is still open and the evidence for it, or what settles it. One you see as still
+open is NOT FIXED there, not a new finding.
+"""
+SETTLED = """Findings already settled, with the reason. Do not report them again, and leave them out of `earlier`. Only if you have
+evidence that a reason is wrong, give that finding NOT FIXED under `earlier`, with the evidence.
 """
 
-TABLES = ("round", "result", "finding", "offered", "status", "rejection")
+TABLES = ("round", "result", "finding", "offered", "status", "sorting")
 SCHEMA = [
     """create table round (
         id integer primary key,
         begun text not null,
         snapshot text not null unique,
         head text not null,              -- the reviewed commit
-        base text not null               -- where its diff starts: the merge base of head and the branch it merges into
+        base text not null,              -- the merge base of head and the branch it merges into
+        follows integer references round, -- its diff starts at that round's commit; null when it starts at base
+        bar text not null,
+        job integer unique               -- the user's answer that let it begin, where one was needed
     ) strict""",
     """create table result (                -- none yet: the round is still running, or was interrupted
         round integer primary key references round,
@@ -120,14 +154,16 @@ SCHEMA = [
         id integer primary key,
         round integer not null references result,
         severity text not null check (severity in {SEVERITIES + ("UNREAD",)}),
+        area text not null,
         title text not null,
         evidence text not null,
         fix text not null
     ) strict""",
-    """create table offered (               -- the raises a round was asked about
+    """create table offered (               -- the raises a round was told of
         round integer not null references round,
         finding integer not null references finding,
         raised_by integer not null references result,
+        settled integer not null,        -- 0: is it fixed? 1: it was left, rejected or with the user
         primary key (round, finding, raised_by)
     ) strict""",
     f"""create table status (
@@ -137,31 +173,41 @@ SCHEMA = [
         note text not null,
         primary key (round, finding)
     ) strict""",
-    """create table rejection (
+    f"""create table sorting (              -- the newest of a raise counts
+        id integer primary key,
         finding integer not null references finding,
         raised_by integer not null references result,
         recorded text not null,
+        how text not null check (how in {HOWS}),
         reason text not null check (trim(reason) <> ''),
-        primary key (finding, raised_by)
+        breaks text not null,            -- fix: what it breaks
+        issue integer,                   -- leave: where it is filed; ask: the job it is asked in
+        job integer                      -- the user's answer that allowed it, where one was needed
     ) strict""",
     """create view raised as
         select id as finding, round from finding where severity in ('P1', 'P2', 'UNREAD')
         union all select finding, round from status where state = 'NOT FIXED'""",
+    """create view sorted as
+        select * from sorting where id in (select max(id) from sorting group by finding, raised_by)""",
     *(f"""create trigger {table}_{verb} before {verb} on {table}
         begin select raise(abort, 'the review record only grows'); end"""
       for table in TABLES for verb in ("update", "delete")),
     "pragma user_version = 1",
 ]
-# Every raise by a round in `here`, and whether it is rejected, or marked fixed by the round `answering`, which was asked
-# about it.
+# Every raise by a round in `here`, how it is sorted, and whether a round in `behind` that was asked marked it fixed.
 STANDING = """
-    select finding.id, finding.severity, finding.title, raised.round, rejection.reason,
-           exists (select 1 from status join offered using (round, finding)
-                   where status.round = :answering and status.finding = raised.finding
-                     and offered.raised_by = raised.round and status.state <> 'NOT FIXED') as fixed
+    select finding.id, finding.severity, finding.area, finding.title, raised.round, sorted.how, sorted.reason,
+           sorted.issue,
+           exists (select 1 from status join offered using (round, finding) join behind using (round)
+                   where status.finding = raised.finding and offered.raised_by = raised.round and not offered.settled
+                     and status.state <> 'NOT FIXED') as fixed
     from raised join here using (round) join finding on finding.id = raised.finding
-         left join rejection on rejection.finding = raised.finding and rejection.raised_by = raised.round
+         left join sorted on sorted.finding = raised.finding and sorted.raised_by = raised.round
     order by finding.id, raised.round"""
+# Where a raise stands, the most open first, and as it is printed.
+STATES_OF = {"unsorted": "not sorted yet", "ask": "waits for the user", "fix": "to fix", "fixed": "fixed", "leave": "left",
+             "reject": "rejected"}
+OPEN = ("unsorted", "ask", "fix")
 
 
 class Refused(Exception):
@@ -231,7 +277,7 @@ def printable(text: str) -> str:
 def open_record(repo: str, write: bool = False) -> sqlite3.Connection | None:
     """The repository's record; None when there is none and nothing is to be written."""
     directory = os.path.join(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), "codex-review")
-    path = os.path.join(directory, "rounds.db")
+    path = os.path.join(directory, "reviews.db")
     if write:
         os.makedirs(directory, exist_ok=True)
     elif not os.path.exists(path):
@@ -277,7 +323,7 @@ def parse(last: str) -> dict:
     review-schema.json. Checked here too, since a schema is a request to the model. What is in shape is kept even
     when something else is not."""
     trouble: list[str] = []
-    findings: list[tuple[str, str, str, str]] = []
+    findings: list[tuple[str, ...]] = []
     statuses: dict[int, tuple[str, str]] = {}
     try:
         data = json.loads(last, object_pairs_hook=unique_keys)
@@ -293,7 +339,7 @@ def parse(last: str) -> dict:
         trouble.append(f"its verdict is {data.get('verdict')!r}")
     elif verdict == "INCOMPLETE":
         trouble.append("Codex could not read all of the change")
-    for key, fields in (("findings", {"severity", "title", "evidence", "fix"}), ("earlier", {"id", "status", "note"})):
+    for key, fields in (("findings", {"severity", "area", "title", "evidence", "fix"}), ("earlier", {"id", "status", "note"})):
         items = data.get(key)
         if not isinstance(items, list):
             trouble.append(f"{key} is not a list")
@@ -303,15 +349,16 @@ def parse(last: str) -> dict:
                     or not all(isinstance(value, str) and printable(value) for value in item.values()):
                 trouble.append(f"an entry of {key} is not in the schema's shape: {str(item)[:60]}")
                 if key == "findings" and isinstance(item, dict) and item.get("severity") in SEVERITIES:
-                    findings.append((item["severity"], *(printable(str(item.get(f, ""))) for f in TEXTS)))
+                    findings.append((item["severity"], printable(str(item.get("area", ""))),
+                                     *(printable(str(item.get(f, ""))) for f in TEXTS)))
                 elif key == "earlier" and isinstance(item, dict) and item.get("status") == "NOT FIXED" \
                         and re.fullmatch(f"F{NUMBER}", str(item.get("id"))):
                     add_status(statuses, int(item["id"][1:]), "NOT FIXED", printable(str(item.get("note", ""))))
             elif key == "findings":
                 if item["severity"] in SEVERITIES:
-                    findings.append((item["severity"], *(printable(item[f]) for f in TEXTS)))
-                else:
-                    trouble.append(f"a finding has severity {item['severity']!r}")
+                    findings.append((item["severity"], printable(item["area"]), *(printable(item[f]) for f in TEXTS)))
+                if item["severity"] not in SEVERITIES or item["area"] not in AREAS:
+                    trouble.append(f"a finding has severity {item['severity']!r} and area {item['area']!r}")
             elif not re.fullmatch(f"F{NUMBER}", item["id"]) or item["status"] not in STATES:
                 trouble.append(f"earlier gives {item['id']!r} the status {item['status']!r}")
             else:
@@ -342,6 +389,10 @@ def why_not(repo: str, entry: sqlite3.Row, base: str) -> str | None:
     return None
 
 
+ROUND = ("select id, begun, snapshot, head, base, follows, bar, recorded, not_held, verdict, trouble"
+         " from round left join result on result.round = round.id")
+
+
 def rounds_of(db: sqlite3.Connection | None, repo: str, base: str, rev: str) -> list[sqlite3.Row]:
     """The rounds that reviewed a commit rev would bring into base, in the order they began."""
     if db is None:
@@ -350,39 +401,50 @@ def rounds_of(db: sqlite3.Connection | None, repo: str, base: str, rev: str) -> 
         raise Refused("this repository's history is cut short (a shallow fetch), so it may hide a round: run"
                       " git fetch --unshallow")
     brought = set(git(repo, "rev-list", f"{base}..{rev}").split())
-    rows = db.execute("select id, begun, snapshot, head, base, recorded, not_held, verdict, trouble"
-                      " from round left join result on result.round = round.id order by id")
-    return [row for row in rows if row["head"] in brought]
+    return [row for row in db.execute(ROUND + " order by id") if row["head"] in brought]
 
 
-def standing(db: sqlite3.Connection | None, rounds: list[sqlite3.Row], answering: int | None) -> list[dict]:
-    """Every finding those rounds raised: whether it is open, rejected or fixed, and the rounds whose raise of it is in
-    that state. `answering` is the round whose word on a fix is taken."""
+def chain(db: sqlite3.Connection, entry: sqlite3.Row | None) -> list[sqlite3.Row]:
+    """A round, the one it follows, and so on back to one that read the whole branch."""
+    behind = []
+    while entry:
+        behind.append(entry)
+        entry = db.execute(ROUND + " where id = ?", (entry["follows"],)).fetchone()
+    return behind
+
+
+def unreliable(db: sqlite3.Connection, repo: str, entry: sqlite3.Row, base: str) -> str:
+    """Why a round, or one behind it, does not count for a merge into base; empty when all do."""
+    return next((f"round R{one['id']}: {reason}" for one in chain(db, entry) if (reason := why_not(repo, one, base))), "")
+
+
+def standing(db: sqlite3.Connection | None, rounds: list[sqlite3.Row], behind: list[sqlite3.Row]) -> list[dict]:
+    """Every finding those rounds raised, where each raise of it stands, and where that leaves the finding: at the most
+    open of them. `behind` are the rounds whose word on a fix is taken."""
     if db is None:
         return []
-    db.execute("create temp table if not exists here (round integer primary key)")
-    db.execute("delete from temp.here")
-    db.executemany("insert into temp.here values (?)", [(entry["id"],) for entry in rounds])
+    for table, entries in (("here", rounds), ("behind", behind)):
+        db.execute(f"create temp table if not exists {table} (round integer primary key)")
+        db.execute(f"delete from temp.{table}")
+        db.executemany(f"insert into temp.{table} values (?)", [(entry["id"],) for entry in entries])
     found: dict[int, dict] = {}
-    for row in db.execute(STANDING, {"answering": answering}):
-        item = found.setdefault(row["id"], {"id": row["id"], "label": f"F{row['id']} [{row['severity']}] {row['title']}",
-                                            "severity": row["severity"], "open": [], "fixed": [], "rejected": [], "reasons": {}})
-        if row["reason"] is not None:
-            item["rejected"].append(row["round"])
-            item["reasons"].setdefault(row["reason"], []).append(f"R{row['round']}")
-        else:
-            item["fixed" if row["fixed"] else "open"].append(row["round"])
+    for row in db.execute(STANDING):
+        item = found.setdefault(row["id"], {"id": row["id"], "severity": row["severity"], "raises": {}, "why": {},
+                                            "label": f"F{row['id']} [{row['severity']}] {row['title']}"})
+        state = "fixed" if row["how"] == "fix" and row["fixed"] else row["how"] or "unsorted"
+        item["raises"][row["round"]] = state
+        item["why"][row["round"]] = (f"#{row['issue']}: " if row["issue"] else "") + (row["reason"] or "")
     for item in found.values():
-        item["raised"] = unrejected(db, item["id"])
-        item["state"] = "open" if item["open"] else "fixed" if item["fixed"] else "rejected"
+        item["state"] = min(item["raises"].values(), key=list(STATES_OF).index)
+        item["unsettled"] = unsettled(db, item["id"])
     return list(found.values())
 
 
-def unrejected(db: sqlite3.Connection, finding: int) -> list[int]:
-    """Every round whose raise of a finding stands unrejected, on whatever branch: those a rejection must name."""
+def unsettled(db: sqlite3.Connection, finding: int) -> list[int]:
+    """Every round whose raise of a finding is not left or rejected, on whatever branch: those a sorting must name."""
     return [row["round"] for row in db.execute(
-        "select round from raised left join rejection on rejection.finding = raised.finding"
-        " and rejection.raised_by = raised.round where raised.finding = ? and reason is null order by round", (finding,))]
+        "select round from raised left join sorted on sorted.finding = raised.finding and sorted.raised_by = raised.round"
+        " where raised.finding = ? and coalesce(how, '') not in ('leave', 'reject') order by round", (finding,))]
 
 
 def answers_for(repo: str, rounds: list[sqlite3.Row], base: str, rev: str) -> sqlite3.Row | None:
@@ -392,15 +454,15 @@ def answers_for(repo: str, rounds: list[sqlite3.Row], base: str, rev: str) -> sq
     return own[-1] if own else None
 
 
-def relied_on(repo: str, rounds: list[sqlite3.Row], base: str, rev: str) -> tuple[sqlite3.Row | None, str]:
+def relied_on(db: sqlite3.Connection | None, repo: str, rounds: list[sqlite3.Row], base: str, rev: str) -> tuple[sqlite3.Row | None, str]:
     """The round whose word on rev is taken; or none, and why, the reason empty when no round reviewed rev."""
     for entry in rounds:
         if entry["recorded"] is None:
             return None, (f"round R{entry['id']} has begun and has no result: {entry['snapshot']}. Record it; if it was"
                           " interrupted, with --not-held and --no-answer")
     last = answers_for(repo, rounds, base, rev)
-    reason = last and why_not(repo, last, base)
-    return (None, f"round R{last['id']}: {reason}") if reason else (last, "")
+    reason = unreliable(db, repo, last, base) if last else ""
+    return (None, reason) if reason else (last, "")
 
 
 def covered(repo: str, base: str, rev: str) -> list[str]:
@@ -417,14 +479,17 @@ def covered(repo: str, base: str, rev: str) -> list[str]:
 
 
 def line(item: dict) -> str:
-    """Where a finding stands, and every round that a rejection of it must name."""
-    rejected = item["state"] == "rejected"
-    by = ", ".join(f"R{number}" for number in item["rejected" if rejected else "raised"])
-    more = "; raised again on another branch, by " + ", ".join(f"R{number}" for number in item["raised"]) \
-        if rejected and item["raised"] else ""
-    reasons = item["reasons"]
+    """Where a finding stands, and every round that a sorting of it must name."""
+    by = [number for number, state in item["raises"].items() if state == item["state"]]
+    closed = item["state"] in ("leave", "reject")
+    more = "; raised again on another branch, by " + ", ".join(f"R{number}" for number in item["unsettled"]) \
+        if closed and item["unsettled"] else ""
+    reasons: dict[str, list[str]] = {}
+    for number in by:
+        reasons.setdefault(item["why"][number], []).append(f"R{number}")
     why = "; ".join(reason if len(reasons) == 1 else f"{reason} ({', '.join(of)})" for reason, of in reasons.items())
-    return f"  {item['label']} ({by}): {item['state']}" + (f", {why}" if rejected else "") + more
+    return (f"  {item['label']} ({', '.join(f'R{number}' for number in (by if closed else item['unsettled']))}):"
+            f" {STATES_OF[item['state']]}" + (f", {why}" if why else "") + more)
 
 
 def as_begun(clone: str, head: str) -> bool:
@@ -441,9 +506,27 @@ def in_full(db: sqlite3.Connection, item: dict) -> str:
     lines = [item["label"], f"  evidence (R{row['round']}): {row['evidence']}", f"  fix proposed: {row['fix']}"]
     for said in db.execute("select round, note from status where finding = ? and state = 'NOT FIXED' order by round",
                            (item["id"],)):
-        if said["round"] in item["open"]:
+        if item["raises"].get(said["round"]) == "fix":
             lines.append(f"  NOT FIXED, said R{said['round']}: {said['note']}")
     return "\n".join(lines)
+
+
+def answer(repo: str, job: int) -> str:
+    """What the user answered in a job of the task board, which checks that the words are theirs."""
+    run = subprocess.run([sys.executable, "-I", BOARD, "job-state", str(job), "--json"], cwd=repo, capture_output=True,
+                         text=True)
+    if run.returncode:
+        raise Refused(f"job #{job}: {(run.stderr or run.stdout).strip()}")
+    said = json.loads(run.stdout)["answer"]
+    if not said or said == "decline":
+        raise Refused(f"job #{job}: the user has " + ("declined it" if said else "not answered it"))
+    return f"#{job}: {said}"
+
+
+def is_issue(repo: str, number: int) -> None:
+    run = subprocess.run(["gh", "issue", "view", str(number), "--json", "number"], cwd=repo, capture_output=True, text=True)
+    if run.returncode:
+        raise Refused(f"issue #{number}: {run.stderr.strip()}")
 
 
 # The steps
@@ -483,13 +566,39 @@ def claim(snapshot: str) -> TextIO:
         raise Refused("this snapshot already has its request: take a fresh one for another run") from None
 
 
+def may_begin(db: sqlite3.Connection, args: argparse.Namespace, rounds: list[sqlite3.Row], found: list[dict]) -> int | None:
+    """Whether another round makes sense; the job to keep with it, where that took the user's answer."""
+    unsorted = [line(item) for item in found if item["state"] == "unsorted" and item["severity"] != "UNREAD"]
+    if unsorted:
+        raise Refused("\n".join(["sort these first:", *unsorted]))
+    stop = f"not converged: {len(rounds)} rounds" if len(rounds) >= ROUNDS else ""
+    last = next((entry for entry in reversed(rounds) if entry["recorded"] and not entry["not_held"] + entry["trouble"]), None)
+    if last and not stop:
+        asked, closed = db.execute(
+            "select count(distinct finding), count(distinct case when state <> 'NOT FIXED' then finding end)"
+            " from offered left join status using (round, finding) where round = ? and not settled", (last["id"],)).fetchone()
+        stop = f"no progress: round R{last['id']} closed none of the {asked} it was asked about" if asked and not closed else ""
+    if not stop:
+        return None
+    if args.job is None:
+        raise Refused("\n".join([stop + ". The user decides how to go on: file a job for them (task-board), and begin with"
+                                 " --job once they answered", *(line(item) for item in found if item["state"] in OPEN)]))
+    if db.execute("select 1 from round where job = ?", (args.job,)).fetchone():
+        raise Refused(f"{stop}. Job #{args.job} let an earlier round begin: each takes an answer of its own")
+    answer(args.repo, args.job)
+    return args.job
+
+
 def cmd_begin(args: argparse.Namespace) -> int:
     snapshot = os.path.realpath(args.snapshot)
     clone = os.path.join(snapshot, "repo")
     if not os.path.isdir(snapshot):
         raise Refused(f"there is no snapshot folder {snapshot}")
     only = f" -- {shlex.join(args.only)}" if args.only else ""
-    where, earlier, said, db = clone, NO_EARLIER, "a review no merge can rely on; nothing is registered", None
+    where, scope, earlier, said, db = clone, WHOLE, NO_EARLIER, "a review no merge can rely on; nothing is registered", None
+    bar = read(args.bar) if args.bar else ""
+    if args.bar and not printable(bar or ""):
+        raise Refused(f"there is no bar in {args.bar}")
     if args.uncommitted:
         if os.path.isdir(clone):
             how = f"`{DIFF} HEAD{only}`, and these untracked files, as JSON strings: {copied(args.repo, snapshot, args.only) or 'none'}"
@@ -512,27 +621,47 @@ def cmd_begin(args: argparse.Namespace) -> int:
         if len(bases) != 1:
             raise Refused(f"the branch and {args.base} have {len(bases)} merge bases, so no one diff shows what would"
                           f" merge: merge {args.base} into the branch first")
-        base = bases[0]
+        base = start = bases[0]
+        if not only:
+            db = open_record(args.repo, write=True)
+            rounds = rounds_of(db, args.repo, target, head)
+            bar = bar or (rounds[-1]["bar"] if rounds else "")
+            if not bar:
+                raise Refused("write the bar first, and give it with --bar: what the change must do and keep true, and what"
+                              " is out of scope")
+            follows = next((entry for entry in reversed(rounds) if entry["bar"] == bar and entry["head"] != head
+                            and is_ancestor(args.repo, entry["head"], head)
+                            and not unreliable(db, args.repo, entry, target)), None)
+            found = standing(db, rounds, chain(db, follows))
+            job = may_begin(db, args, rounds, found)
+            if follows:
+                start, scope = follows["head"], FOLLOWING.format(**dict(follows, head=follows["head"][:12]))
         # Codex is to run this in the clone, under the same settings: one that breaks it stops the round here.
-        diff = subprocess.run([*GIT, "-C", clone, *DIFF.split()[1:], "--raw", "--patch", base, head, "--",
+        diff = subprocess.run([*GIT, "-C", clone, *DIFF.split()[1:], "--raw", "--patch", start, head, "--",
                                *args.only], capture_output=True, text=True, errors="replace", check=True).stdout
         if re.search(r"^:(160000|[0-9]+ 160000) ", diff, re.M):
             raise Refused("the branch changes a submodule, and the snapshot does not hold a submodule's commits: a"
                           " person has to review this merge")
-        how = f"`{DIFF} {base} {head}{only}`" + ("" if only else ", the whole of it")
+        how = f"`{DIFF} {start} {head}{only}`" + ("" if only else ", the whole of it")
         request = claim(snapshot)
         if not only:
-            db = open_record(args.repo, write=True)
-            number = db.execute("insert into round (begun, snapshot, head, base) values (?, ?, ?, ?)",
-                                (now(), snapshot, head, base)).lastrowid
-            rounds = rounds_of(db, args.repo, target, head)
-            asked = [item for item in standing(db, rounds, None) if item["open"] and item["severity"] != "UNREAD"]
-            db.executemany("insert into offered values (?, ?, ?)",
-                           [(number, item["id"], raised) for item in asked for raised in item["open"]])
-            earlier = EARLIER + "\n".join(in_full(db, item) for item in asked) if asked else NO_EARLIER
-            said = f"round R{number} on {head[:12]}, from {base[:12]}; earlier findings asked about: {len(asked)}"
+            number = db.execute("insert into round (begun, snapshot, head, base, follows, bar, job)"
+                                " values (?, ?, ?, ?, ?, ?, ?)",
+                                (now(), snapshot, head, base, follows and follows["id"], bar, job)).lastrowid
+            fixes = [item for item in found if item["state"] == "fix"]
+            settled = [item for item in found if item["state"] in ("leave", "reject", "ask") and item["severity"] != "UNREAD"]
+            db.executemany("insert into offered values (?, ?, ?, ?)",
+                           [(number, item["id"], raised, items is settled) for items in (fixes, settled) for item in items
+                            for raised, state in item["raises"].items() if state == "fix" or items is settled])
+            parts = [EARLIER + "\n".join(in_full(db, item) for item in fixes)] if fixes else []
+            parts += [SETTLED + "\n".join(line(item) for item in settled)] if settled else []
+            earlier = "\n\n".join(parts) or NO_EARLIER
+            said = (f"round R{number} on {head[:12]}, from {start[:12]}"
+                    f" ({'what changed since R' + str(follows['id']) if follows else 'the whole branch'});"
+                    f" fixes asked about: {len(fixes)}")
     with request:
-        request.write(REQUEST.format(where=where, how=how, earlier=earlier))
+        request.write(REQUEST.format(where=where, how=how, scope=scope, earlier=earlier,
+                                     bar=BAR.format(bar=bar.strip()) if bar else ""))
     for name, text in (("refs.txt", refs(args.repo) + "\n"), ("started", "")):
         with open(os.path.join(snapshot, name), "w", encoding="utf-8") as handle:
             handle.write(text)
@@ -575,15 +704,18 @@ def cmd_record(args: argparse.Namespace) -> int:
     trouble = result["trouble"]
     if last and not as_begun(os.path.join(snapshot, "repo"), entry["head"]):
         trouble.append("the snapshot is gone, or not as it was when the round began")
-    asked = {row["finding"] for row in db.execute("select finding from offered where round = ?", (entry["id"],))}
-    for finding in sorted(set(result["statuses"]) - asked):
+    told = dict(db.execute("select finding, settled from offered where round = ?", (entry["id"],)).fetchall())
+    for finding, (state, _) in list(result["statuses"].items()):
+        if told.get(finding) and state != "NOT FIXED":
+            del result["statuses"][finding]  # it agrees that a settled one is settled
+    for finding in sorted(set(result["statuses"]) - set(told)):
         trouble.append(f"it gives a status to F{finding}, which it was not asked about")
         del result["statuses"][finding]
     if trouble:
-        result["findings"].append(("UNREAD", printable(f"the answer of round R{entry['id']} is off its contract, so"
+        result["findings"].append(("UNREAD", "", printable(f"the answer of round R{entry['id']} is off its contract, so"
                                                        f" read it whole: {'; '.join(trouble)}"), "", ""))
     elif not last:
-        result["findings"].append(("UNREAD", f"round R{entry['id']} ended without an answer, " + (
+        result["findings"].append(("UNREAD", "", f"round R{entry['id']} ended without an answer, " + (
             "so read its log" if log else "and its log is gone, with whatever it had found"), "", ""))
     db.execute("insert into result values (?, ?, ?, ?, ?, ?, ?)",
                (entry["id"], now(), "" if args.held else printable(args.not_held), result["verdict"],
@@ -591,43 +723,67 @@ def cmd_record(args: argparse.Namespace) -> int:
     print(f"recorded round R{entry['id']} on {entry['head'][:12]}:"
           f" {'INCONCLUSIVE' if trouble or not last else result['verdict']}")
     for found in result["findings"]:
-        print(f"  F{add_finding(db, entry['id'], *found)} [{found[0]}] {found[1]}")
+        print(f"  F{add_finding(db, entry['id'], *found)} [{found[0]}] {found[2]}")
     for finding, (state, note) in result["statuses"].items():
         db.execute("insert into status values (?, ?, ?, ?)", (entry["id"], finding, state, note))
         print(f"  F{finding} {state}: {note}")
-    for finding in sorted(asked - set(result["statuses"])):
+    for finding in sorted(finding for finding, settled in told.items() if not settled and finding not in result["statuses"]):
         print(f"  F{finding}: no status, so it stays open")
     db.execute("commit")
     return 0
 
 
-def add_finding(db: sqlite3.Connection, number: int, severity: str, title: str, evidence: str, fix: str) -> int:
-    return db.execute("insert into finding (round, severity, title, evidence, fix) values (?, ?, ?, ?, ?)",
-                      (number, severity, title, evidence, fix)).lastrowid
+def add_finding(db: sqlite3.Connection, number: int, severity: str, area: str, *texts: str) -> int:
+    return db.execute("insert into finding (round, severity, area, title, evidence, fix) values (?, ?, ?, ?, ?, ?)",
+                      (number, severity, area, *texts)).lastrowid
 
 
 def cmd_raise(args: argparse.Namespace) -> int:
     db = open_record(args.repo, write=True)
     if not db.execute("select 1 from finding where round = ? and severity = 'UNREAD'", (args.round,)).fetchone():
         raise Refused(f"there is no round R{args.round} whose answer had to be read by hand (UNREAD)")
-    finding = add_finding(db, args.round, args.severity, *(printable(getattr(args, name)) for name in TEXTS))
+    finding = add_finding(db, args.round, args.severity, args.area, *(printable(getattr(args, name)) for name in TEXTS))
     db.execute("commit")
     print(f"raised F{finding} [{args.severity}] {printable(args.title)}, as a finding of round R{args.round}")
     return 0
 
 
-def cmd_reject(args: argparse.Namespace) -> int:
+def cmd_sort(args: argparse.Namespace) -> int:
     db = open_record(args.repo, write=True)
-    still = unrejected(db, args.finding)
+    still = unsettled(db, args.finding)
     if not still:
-        raise Refused(f"F{args.finding} is already rejected, or is not a blocking finding of any round")
+        raise Refused(f"F{args.finding} is already left or rejected, or is not a blocking finding of any round")
     if set(args.round) != set(still):
         raise Refused(f"F{args.finding} was raised by {', '.join(f'R{n}' for n in still)}: read what each says of it"
                       " (show --round), then name exactly those")
-    db.executemany("insert into rejection values (?, ?, ?, ?)",
-                   [(args.finding, number, now(), printable(args.reason)) for number in still])
+    reason, breaks = printable(args.reason), printable(args.breaks or "")
+    found = db.execute("select severity, area from finding where id = ?", (args.finding,)).fetchone()
+    marks = ", ".join("?" * len(still))
+    if found["severity"] == "UNREAD" and args.how != "reject":
+        raise Refused(f"F{args.finding} asks for an answer to be read: raise what you find in it, then reject this one")
+    if args.how == "fix" and breaks not in ("correctness", "security") and not any(
+            breaks in printable(row["bar"]) for row in db.execute(f"select bar from round where id in ({marks})", still)):
+        raise Refused("--breaks is not in the bar of the round that raised it: quote the line it breaks, or say correctness"
+                      " or security. If it breaks nothing written down, leave it")
+    asked = [row["issue"] for row in db.execute(
+        f"select issue from sorted where how = 'ask' and finding = ? and raised_by in ({marks})", (args.finding, *still))]
+    again = db.execute(f"select 1 from offered where settled and finding = ? and round in ({marks})",
+                       (args.finding, *still)).fetchone()
+    needs = (f"it waits for the user's answer in job #{asked[0]}" if asked else
+             "Codex raised it again after it was settled" if again and args.how in ("leave", "reject") else
+             f"its area is {found['area'] or 'not given'}" if args.how == "leave" and found["area"] != "other" else "")
+    if needs and args.how != "ask":
+        if args.job is None or asked and args.job not in asked:
+            raise Refused(f"F{args.finding}: {needs}, so this takes the user's answer: --job")
+        reason += f" ({answer(args.repo, args.job)})"
+    if args.how in ("leave", "ask"):
+        is_issue(args.repo, args.issue)
+    db.executemany("insert into sorting (finding, raised_by, recorded, how, reason, breaks, issue, job)"
+                   " values (?, ?, ?, ?, ?, ?, ?, ?)",
+                   [(args.finding, number, now(), args.how, reason, breaks, args.issue, needs and args.job or None)
+                    for number in still])
     db.execute("commit")
-    print(f"rejected F{args.finding}")
+    print(f"sorted F{args.finding}: {STATES_OF[args.how]}")
     return 0
 
 
@@ -635,7 +791,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     base, rev = commit(args.repo, args.base), commit(args.repo, args.rev)
     db = open_record(args.repo)
     rounds = rounds_of(db, args.repo, base, rev)
-    last, reason = relied_on(args.repo, rounds, base, rev)
+    last, reason = relied_on(db, args.repo, rounds, base, rev)
     if reason:
         raise Refused(reason)
     if last is None:
@@ -643,12 +799,12 @@ def cmd_check(args: argparse.Namespace) -> int:
             f"; the newest of the {len(rounds)} before it, R{rounds[-1]['id']}, reviewed {rounds[-1]['head'][:12]}"
             if rounds else ""), file=sys.stderr)
         return NONE_COVERS
-    found = standing(db, rounds, last["id"])
-    if any(item["open"] for item in found):
-        raise Refused("\n".join([f"round R{last['id']}: {last['verdict']}"] + [line(i) for i in found if i["open"]]))
+    found = standing(db, rounds, chain(db, last))
+    if still := [line(item) for item in found if item["state"] in OPEN]:
+        raise Refused("\n".join([f"round R{last['id']}: {last['verdict']}", *still]))
     if merged_tree(args.repo, base, rev) is None:
         raise Refused(f"{args.rev} conflicts with {args.base}: merge {args.base} into it, then have the result reviewed")
-    print(f"round R{last['id']}, on {last['head'][:12]}: {last['verdict']}; nothing open. {rev} may merge into {base}")
+    print(f"round R{last['id']}, on {last['head'][:12]}: nothing left to fix. {rev} may merge into {base}")
     for item in found:
         print(line(item))
     return 0
@@ -660,8 +816,8 @@ def cmd_show(args: argparse.Namespace) -> int:
         row = db and db.execute("select message, log from result where round = ?", (args.round,)).fetchone()
         if not row:
             raise Refused(f"there is no result of a round R{args.round}")
-        for item in db.execute("select id, severity, title, evidence, fix from finding where round = ?", (args.round,)):
-            print(f"F{item['id']} [{item['severity']}] {item['title']}\n  evidence: {item['evidence']}\n"
+        for item in db.execute("select id, severity, area, title, evidence, fix from finding where round = ?", (args.round,)):
+            print(f"F{item['id']} [{item['severity']}] {item['title']}\n  area: {item['area']}\n  evidence: {item['evidence']}\n"
                   f"  fix proposed: {item['fix']}")
         print(f"\n---- Codex's answer ----\n{row['message']}\n\n---- Codex's log ----\n{row['log']}")
         return 0
@@ -671,10 +827,10 @@ def cmd_show(args: argparse.Namespace) -> int:
         reason = why_not(args.repo, entry, base)
         print(f"R{entry['id']} {entry['begun']} on {entry['head'][:12]}: {entry['verdict'] or 'no verdict'}"
               f"{'; cannot be relied on: ' + reason if reason else ''}")
-    last, reason = relied_on(args.repo, rounds, base, rev)
+    last, reason = relied_on(db, args.repo, rounds, base, rev)
     print(f"R{last['id']} answers for {rev[:12]}" if last else
           f"no round answers for {rev[:12]}: {reason or 'none reviewed it'}")
-    for item in standing(db, rounds, last and last["id"]):
+    for item in standing(db, rounds, chain(db, last) if last else []):
         print(line(item))
     return 0
 
@@ -682,8 +838,8 @@ def cmd_show(args: argparse.Namespace) -> int:
 def numbered(letter: str):
     def number(text: str) -> int:
         if not re.fullmatch(letter + NUMBER, text):
-            raise argparse.ArgumentTypeError(f"{text!r} is not a number like {letter}3")
-        return int(text[1:])
+            raise argparse.ArgumentTypeError(f"{text!r} is not a number like {letter.rstrip('?')}3")
+        return int(re.sub(r"\D", "", text))
     return number
 
 
@@ -703,13 +859,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--repo", default=".")
     steps = parser.add_subparsers(dest="step", required=True)
-    names = ("begin", "record", "raise", "reject", "check", "show")
-    begin, record, raised, reject, check, show = (steps.add_parser(name) for name in names)
+    names = ("begin", "record", "raise", "sort", "check", "show")
+    begin, record, raised, sort, check, show = (steps.add_parser(name) for name in names)
     for step in (begin, record):
         step.add_argument("--snapshot", required=True, type=said, help="the review's snapshot folder")
     scope = begin.add_mutually_exclusive_group(required=True)
     scope.add_argument("--uncommitted", action="store_true", help="the work not committed yet; nothing is registered")
     begin.add_argument("--only", nargs="+", default=[], metavar="PATH", type=path, help="these paths; nothing is registered")
+    begin.add_argument("--bar", help="a file: what the change must do and keep true, and what is out of scope")
     sandbox = record.add_mutually_exclusive_group(required=True)
     sandbox.add_argument("--held", action="store_true", help="step 4 said SANDBOX HELD, and you explained every write")
     sandbox.add_argument("--not-held", type=said, metavar="WHY")
@@ -717,11 +874,17 @@ def main(argv: list[str] | None = None) -> int:
     record.add_argument("--no-answer", action="store_true", help="the run has ended, and last.txt is missing or empty")
     raised.add_argument("--round", required=True, type=numbered("R"), help="the round it was read in")
     raised.add_argument("--severity", required=True, choices=("P1", "P2"))
+    raised.add_argument("--area", required=True, choices=AREAS)
     for name in TEXTS:
         raised.add_argument(f"--{name}", required=True, type=said)
-    reject.add_argument("--finding", required=True, type=numbered("F"))
-    reject.add_argument("--round", required=True, type=numbered("R"), action="append", help="a round that raised it")
-    reject.add_argument("--reason", required=True, type=said, help="why it will not be fixed")
+    sort.add_argument("--finding", required=True, type=numbered("F"))
+    sort.add_argument("--round", required=True, type=numbered("R"), action="append", help="a round that raised it")
+    sort.add_argument("--as", required=True, choices=HOWS, dest="how")
+    sort.add_argument("--reason", required=True, type=said, help="fix: what reproduced it; reject: the evidence")
+    sort.add_argument("--breaks", type=said, help="fix: the line of the bar it breaks, or correctness, or security")
+    sort.add_argument("--issue", type=numbered("#?"), help="leave: the issue it is filed as; ask: the job for the user")
+    for step in (begin, sort):
+        step.add_argument("--job", type=numbered("#?"), help="the job whose answer by the user allows this")
     which = show.add_mutually_exclusive_group(required=True)
     which.add_argument("--round", type=numbered("R"), help="print this round's answer and log")
     for step in (scope, check, which):
@@ -729,9 +892,11 @@ def main(argv: list[str] | None = None) -> int:
     for step in (check, show):
         step.add_argument("--rev", default="HEAD")
     args = parser.parse_args(argv)
+    if args.step == "sort" and ((args.how == "fix") != bool(args.breaks) or (args.how in ("leave", "ask")) != bool(args.issue)):
+        parser.error("--breaks goes with --as fix, and with no other; --issue with leave and ask, and with no other")
     os.environ.update(HISTORY)
     try:
-        return {"begin": cmd_begin, "record": cmd_record, "raise": cmd_raise, "reject": cmd_reject, "check": cmd_check,
+        return {"begin": cmd_begin, "record": cmd_record, "raise": cmd_raise, "sort": cmd_sort, "check": cmd_check,
                 "show": cmd_show}[args.step](args)
     except Refused as refusal:
         print(refusal, file=sys.stderr)
