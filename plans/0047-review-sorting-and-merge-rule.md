@@ -1,0 +1,77 @@
+# Plan: reviews that end — sort findings before fixing, then merge on `check`
+
+Issue #79; plan 0044 step 3. Draft, 2026-12-14. Built on plan 0046's record.
+
+## Why
+
+Plan 0046's `check` passes only when no P1 or P2 of any round is open on the very commit reviewed. So every fix needs a
+round, and every round can find more. #78 itself ran 13 recorded rounds. The user's report of 2026-12-14 on agent
+review-fix loops puts the boundary where findings become work: a change is approved when no finding survives sorting
+as a fix. A count of rounds limits cost and approves nothing.
+
+## Decided (user, 2026-12-14)
+
+- No soft bound. Approval comes from sorting.
+- Hard bound: 10 rounds. Reaching it is "not converged" and goes to the user.
+- The sorting design below.
+- From plan 0044: opt-in per project (D3); the user's go stays for the risk list (D2).
+
+## Design
+
+**1. The bar is written first.** `begin --bar FILE` is required for a registered round: acceptance criteria, what must
+stay true, what is out of scope. Its text is kept with the round and goes into the prompt. A later round of the branch
+uses the same bar; a changed one is shown as changed by `check`.
+
+**2. Every P1 and P2 is sorted before anything is fixed.** One command, `sort --finding F --as …`, replaces `reject`:
+
+| As | Needs | Effect |
+|---|---|---|
+| fix | what reproduced it, and the line of the bar it breaks, or "correctness" or "security" | open until a later round marks it fixed |
+| leave | the number of the issue it was filed as | closed |
+| reject | the evidence that it is wrong | closed |
+| ask | the number of the job filed for the user | open until sorted again, citing that job |
+
+P3 and UNVERIFIED are listed and never block.
+
+**3. A session cannot leave what is dangerous.** The answer schema gets `area`: security, auth, data-loss or other, set
+by Codex. `leave` is refused for the first three unless it cites a job the user answered.
+
+**4. Later rounds are small.** The first round reviews the whole branch. `begin` then gives a later round only the diff
+since the last round it can rely on, the findings sorted as fix, and the list of those left and rejected with reasons.
+`check` follows that chain back to the whole-branch round, so every commit that merges was in some round's diff. A
+finding once marked fixed stays fixed; tests guard against a fix undone later.
+
+**5. How it ends.**
+- **LGTM:** the last round covers the tip, and nothing is sorted as fix or ask, or unsorted.
+- **No progress:** `begin` refuses when the last round closed none of the findings it was given to check.
+- **Disputed:** Codex may answer DISPUTED for a left or rejected finding. It can then only be sorted as fix or ask.
+- **Not converged:** `begin` refuses round 11.
+After the last three, going on needs a job the user answered.
+
+**6. The merge rule.** An opted-in project's merge script merges into `develop` without the user's go when: `check`
+passes on the branch's newest pushed commit; the project's verify is green on the merged tree; no job is open on the
+issue; and the diff touches nothing on the D2 risk list. It merges the two commits `check` names, at once, with the same
+history settings. One additive line in `CLAUDE.md` § Git Operations says so; projects that do not opt in keep today's
+rule.
+
+## Accepted costs
+
+- The session sorts findings on its own work. The limits in 2 and 3 are the guard; no third agent judges.
+- Later rounds do not reread the whole diff. Tests cover what a fix breaks elsewhere.
+- Some real bugs reach `develop`. On #78, round 10 found nothing serious and round 12 did.
+
+## Steps
+
+1. Record: `sort`, the bar, `area`, the new tables; an existing record is extended, not rebuilt.
+2. Rounds: later diffs, the chain in `check`, the three refusals in `begin`.
+3. `SKILL.md`: sorting becomes step 5; the text it replaces goes.
+4. The merge rule: the opt-in, the line in `CLAUDE.md`.
+5. Two weeks of measuring in the first project (plan 0044 step 3): rounds per branch, left findings that came back as
+   bugs, reverts, waiting time.
+
+This branch is reviewed under its own rule: the bar is the Design above.
+
+## Verification
+
+Each refusal and each row of the table has a test that fails when its guard is removed. Plan 0046's histories of wrong
+passes stay as tests, except those that asserted a rule this plan replaces, which are named in the commit.
