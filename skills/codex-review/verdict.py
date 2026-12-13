@@ -86,7 +86,9 @@ file kept elsewhere. Otherwise set it to CHANGES REQUESTED for an evidenced P1 o
 FIXED, and to LGTM when there is none.
 
 """
-DIFF = "git diff --ignore-submodules=none --no-ext-diff --no-textconv"  # whatever the repository's settings hide
+# Whatever the repository's settings hide is shown, and a path is a name, not a pattern.
+DIFF = "git --literal-pathspecs diff --ignore-submodules=none --no-ext-diff --no-textconv"
+STATUS = "git --literal-pathspecs status --short --untracked-files=all"
 NO_EARLIER = "There are no earlier findings: leave `earlier` empty."
 EARLIER = """Earlier findings of this branch. Give each its status under `earlier`, by its number: FIXED, NOT FIXED or FIXED
 DIFFERENTLY, with a note: what is still open and the evidence for it, or what settles it. One you see as still open is
@@ -438,6 +440,17 @@ def in_full(db: sqlite3.Connection, item: dict) -> str:
 
 # The steps
 
+def copied(snapshot: str, paths: list[str]) -> str:
+    """The untracked files step 2 copied into the snapshot, those under some paths only if any are given. Asked of the
+    clone, git would leave out any that the clone's own ignore rules name."""
+    names = read(os.path.join(snapshot, "untracked.list"))
+    if names is None:
+        raise Refused("step 2 has not copied the uncommitted work (untracked.list)")
+    under = [os.path.normpath(path) for path in paths]
+    return shlex.join(name for name in names.split("\0") if name and (not under or any(
+        path in (".", name) or name.startswith(path + "/") for path in under)))
+
+
 def claim(snapshot: str) -> TextIO:
     """The request file, opened by the first begin in a snapshot and refused to any other."""
     try:
@@ -454,11 +467,12 @@ def cmd_begin(args: argparse.Namespace) -> int:
     only = f" -- {shlex.join(args.only)}" if args.only else ""
     where, earlier, said, db = clone, NO_EARLIER, "a review no merge can rely on; nothing is registered", None
     if args.uncommitted:
-        against = [" HEAD"]
-        if not os.path.isdir(clone):  # a repository with no commit, reviewed in place
-            where, against = os.path.realpath(args.repo), [" --cached", ""]
-        commands = ["git status --short --untracked-files=all", *(DIFF + what for what in against)]
-        how = ", ".join(f"`{command}{only}`" for command in commands) + ", and each untracked file the first one lists"
+        if os.path.isdir(clone):
+            how = f"`{DIFF} HEAD{only}`, and these untracked files: {copied(snapshot, args.only) or 'none'}"
+        else:  # a repository with no commit, reviewed in place
+            where = os.path.realpath(args.repo)
+            how = (f"`{STATUS}{only}`, `{DIFF} --cached{only}`, `{DIFF}{only}`, and each untracked file the first one"
+                   " lists")
         request = claim(snapshot)
     else:
         head, target = commit(clone, "HEAD"), commit(args.repo, args.base)
@@ -683,6 +697,7 @@ def main(argv: list[str] | None = None) -> int:
     for step in (check, show):
         step.add_argument("--rev", default="HEAD")
     args = parser.parse_args(argv)
+    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"  # judge the commits themselves, which is what gets pushed
     try:
         return {"begin": cmd_begin, "record": cmd_record, "raise": cmd_raise, "reject": cmd_reject, "check": cmd_check,
                 "show": cmd_show}[args.step](args)

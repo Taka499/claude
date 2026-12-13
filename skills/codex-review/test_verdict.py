@@ -246,7 +246,7 @@ class WhatARoundReviewed(Case):
         snapshot = self.begin()
         with open(os.path.join(snapshot, "request.txt")) as handle:
             request = handle.read()
-        self.assertIn(f"`git diff --ignore-submodules=none --no-ext-diff --no-textconv {base}...{head}`", request)
+        self.assertIn(f"`git --literal-pathspecs diff --ignore-submodules=none --no-ext-diff --no-textconv {base}...{head}`", request)
         self.assertIn(os.path.realpath(os.path.join(snapshot, "repo")), request)
         self.git("rev-parse", "--verify", f"{base}^{{commit}}", repo=os.path.join(snapshot, "repo"))
 
@@ -360,19 +360,22 @@ class WhatARoundReviewed(Case):
 
     def test_reviews_no_merge_relies_on_get_the_request_and_no_round(self):
         """Uncommitted work, some paths, a repository with no commit: the same prompt, and nothing to merge on."""
-        diff = "git diff --ignore-submodules=none --no-ext-diff --no-textconv"
-        status = "git status --short --untracked-files=all"
+        diff = "git --literal-pathspecs diff --ignore-submodules=none --no-ext-diff --no-textconv"
+        status = "git --literal-pathspecs status --short --untracked-files=all"
         fork, head = self.git("merge-base", "develop", "feat"), self.git("rev-parse", "feat")
         unborn = tempfile.mkdtemp(dir=self.temp)
         subprocess.run(["git", "init", "-q", unborn], env=ENV, check=True)
         for repo, scope, how in (
-                (self.repo, ["--uncommitted"], f"`{status}`, `{diff} HEAD`, and each"),
-                (self.repo, ["--uncommitted", "--only", "a b", "c"],
-                 f"`{status} -- 'a b' c`, `{diff} HEAD -- 'a b' c`, and each"),
+                (self.repo, ["--uncommitted"], f"`{diff} HEAD`, and these untracked files: c 'a b/1' cd. Read"),
+                (self.repo, ["--uncommitted", "--only", "."], f"`{diff} HEAD -- .`, and these untracked files: c 'a b/1' cd."),
+                (self.repo, ["--uncommitted", "--only", "a b/", "c"],
+                 f"`{diff} HEAD -- 'a b/' c`, and these untracked files: c 'a b/1'. Read"),
+                (self.repo, ["--uncommitted", "--only", "d"], f"`{diff} HEAD -- d`, and these untracked files: none. Read"),
                 (self.repo, ["--base", "develop", "--only", "c"], f"`{diff} {fork}...{head} -- c`. Read"),
                 (unborn, ["--uncommitted"], f"`{status}`, `{diff} --cached`, `{diff}`, and each")):
             with self.subTest(scope=scope, repo=repo):
                 snapshot = self.clone() if repo == self.repo else tempfile.mkdtemp(dir=self.temp)
+                self.write(snapshot, "untracked.list", "c\0a b/1\0cd\0")
                 result = self.verdict("begin", "--snapshot", snapshot, *scope, repo=repo)
                 self.assertEqual((result.returncode, result.stderr), (0, ""))
                 self.assertIn("nothing is registered", result.stdout)
@@ -382,6 +385,7 @@ class WhatARoundReviewed(Case):
                 self.assertIn(os.path.realpath(repo if repo == unborn else os.path.join(snapshot, "repo")), request)
         self.finish(snapshot, LGTM, code=1, text="no round was begun")
         self.check(3)
+        self.expect(1, "has not copied the uncommitted work", "begin", "--snapshot", self.clone(), "--uncommitted")
 
 
 class HowARoundEnded(Case):
@@ -637,6 +641,16 @@ class WhatStaysOpen(Case):
         self.review(LGTM)
         self.check(1, "F1 [P1] a bug (R1): open")
 
+    def test_a_replaced_commit_is_judged_as_itself(self):
+        """Codex round 14: git replace shows another commit under the reviewed one's name."""
+        self.on("develop", "theirs", x="theirs")
+        self.review(LGTM)
+        reviewed = self.git("rev-parse", "feat")
+        self.commit("in conflict with develop", x="ours")
+        self.git("replace", reviewed, "feat")
+        self.git("switch", "-q", "-C", "feat", reviewed)
+        self.check(0)
+
     def test_a_diff_that_is_not_utf_8_can_be_reviewed(self):
         with open(os.path.join(self.repo, "latin.txt"), "wb") as handle:
             handle.write("caf\u00e9\n".encode("latin-1"))
@@ -684,6 +698,7 @@ class WhatStaysOpen(Case):
     def test_a_snapshot_has_one_request(self):
         """Codex round 12: a partial review begun in a round's snapshot replaced its request, and passed as that round."""
         recorded = self.begin()
+        self.write(recorded, "untracked.list", "")
         self.expect(1, "take a fresh one", "begin", "--snapshot", recorded, "--uncommitted", "--only", "one.txt")
         with open(os.path.join(recorded, "request.txt")) as handle:
             self.assertNotIn("one.txt", handle.read())

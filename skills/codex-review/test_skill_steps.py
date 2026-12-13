@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -80,7 +81,7 @@ class Steps(unittest.TestCase):
         self.step("codex exec --sandbox read-only -c", snapshot=snapshot,
                   ANSWER='{"earlier": [], "findings": [], "verdict": "LGTM"}')
         with open(os.path.join(self.temp, "asked")) as handle:
-            self.assertRegex(handle.read(), r"(?s)`git diff --[-a-z= ]+ [0-9a-f]{40}\.\.\.[0-9a-f]{40}`.*INTENT: \"quoted\" \$\(touch")
+            self.assertRegex(handle.read(), r"(?s)`git --literal-pathspecs diff --[-a-z= ]+ [0-9a-f]{40}\.\.\.[0-9a-f]{40}`.*INTENT: \"quoted\" \$\(touch")
         self.assertEqual(self.step("sandbox_mode=", snapshot=snapshot).strip(), "SANDBOX HELD")
         self.assertNotIn("refs/", self.step("-cnewer", snapshot=snapshot))
         self.assertIn("recorded round R1", self.step("record --snapshot", snapshot=snapshot))
@@ -92,6 +93,7 @@ class Steps(unittest.TestCase):
         main, self.repo = self.repo, os.path.join(self.temp, "linked")
         subprocess.run(["git", "-C", main, "worktree", "add", "-q", "-b", "feat", self.repo], env=self.env, check=True)
         snapshot = self.step("git clone -q --no-hardlinks").strip()
+        self.step("uncommitted.patch", snapshot=snapshot)
         self.step("--uncommitted", snapshot=snapshot)
         self.commit("written by Codex")
         listed = self.step("-cnewer", snapshot=snapshot).splitlines()
@@ -163,12 +165,28 @@ class Steps(unittest.TestCase):
         self.commit("another session's")
         self.assertIn("the branch moved", self.step("uncommitted.patch", code=1, snapshot=snapshot))
 
+    def test_work_that_changes_while_it_is_copied_stops(self):
+        """Codex round 14: a file staged after the patch was made and before the list was is in neither."""
+        self.commit("one")
+        for name in ("new.txt", "other.txt"):
+            with open(os.path.join(self.repo, name), "w") as handle:
+                handle.write("x")
+        with open(os.path.join(self.temp, "tar"), "w") as handle:
+            handle.write(f'#!/bin/bash\neval "$MEANWHILE"\nexec {shutil.which("tar")} "$@"\n')
+        os.chmod(handle.name, stat.S_IRWXU)
+        for meanwhile in (f"git -C {self.repo} add new.txt", f"touch {self.repo}/late.txt"):
+            with self.subTest(meanwhile):
+                snapshot = self.step("git clone -q --no-hardlinks").strip()
+                self.assertIn("changed while it was copied",
+                              self.step("uncommitted.patch", code=1, snapshot=snapshot, MEANWHILE=meanwhile))
+
     def test_the_steps_work_through_a_symlink_and_list_no_other_review(self):
         """Codex round 10: find does not follow a symlink it is given, and a hard-linking clone touches every object."""
         self.commit("one")
         real, self.repo = self.repo, os.path.join(self.temp, "link")
         os.symlink(real, self.repo)
         snapshot = self.step("git clone -q --no-hardlinks").strip()
+        self.step("uncommitted.patch", snapshot=snapshot)
         self.step("--uncommitted", snapshot=snapshot)
         self.step("git clone -q --no-hardlinks")  # another review begins
         with open(os.path.join(real, "new.txt"), "w") as handle:

@@ -100,6 +100,11 @@ cmp "$snapshot/uncommitted.patch" "$snapshot/applied.patch" ||
 git -C <repository> ls-files -z --others --exclude-standard > "$snapshot/untracked.list" || exit 1
 tar -C <repository> --null -T "$snapshot/untracked.list" -cf "$snapshot/untracked.tar" || exit 1
 tar -C "$snapshot/repo" -xf "$snapshot/untracked.tar" || exit 1
+patch <repository> > "$snapshot/uncommitted.again" &&
+  git -C <repository> ls-files -z --others --exclude-standard > "$snapshot/untracked.again" &&
+  cmp "$snapshot/uncommitted.patch" "$snapshot/uncommitted.again" &&
+  cmp "$snapshot/untracked.list" "$snapshot/untracked.again" ||
+  { echo "the work changed while it was copied: start again with a fresh snapshot"; exit 1; }
 [ "$(git -C <repository> rev-parse HEAD)" = "$(git -C "$snapshot/repo" rev-parse HEAD)" ] ||
   { echo "the branch moved since the snapshot was taken: start again with a fresh one"; exit 1; }
 ```
