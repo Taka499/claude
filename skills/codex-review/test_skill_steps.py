@@ -74,7 +74,7 @@ class Steps(unittest.TestCase):
         self.commit("one")
         subprocess.run(["git", "-C", self.repo, "switch", "-q", "-c", "feat"], env=self.env, check=True)
         self.commit("the change")
-        snapshot = self.step("git clone -q --revision").strip()
+        snapshot = self.step("git clone -q --no-hardlinks").strip()
         self.assertIn("began round R1", self.step("begin --snapshot \"$snapshot\" --base", snapshot=snapshot))
         self.intent(snapshot)
         self.step("codex exec --sandbox read-only -c", snapshot=snapshot,
@@ -91,7 +91,7 @@ class Steps(unittest.TestCase):
         self.commit("one")
         main, self.repo = self.repo, os.path.join(self.temp, "linked")
         subprocess.run(["git", "-C", main, "worktree", "add", "-q", "-b", "feat", self.repo], env=self.env, check=True)
-        snapshot = self.step("git clone -q --revision").strip()
+        snapshot = self.step("git clone -q --no-hardlinks").strip()
         self.step("--unrecorded", snapshot=snapshot)
         self.commit("written by Codex")
         listed = self.step("-cnewer", snapshot=snapshot).splitlines()
@@ -106,7 +106,7 @@ class Steps(unittest.TestCase):
         self.commit("one")
         with open(os.path.join(self.repo, "new.txt"), "w") as handle:
             handle.write("untracked\n")
-        snapshot = self.step("git clone -q --revision").strip()
+        snapshot = self.step("git clone -q --no-hardlinks").strip()
         self.step("uncommitted.patch", snapshot=snapshot)
         self.assertTrue(os.path.exists(os.path.join(snapshot, "repo", "new.txt")))
         self.assertIn("nothing is registered", self.step("--unrecorded", snapshot=snapshot))
@@ -114,6 +114,36 @@ class Steps(unittest.TestCase):
         self.step("codex exec --sandbox read-only -c", snapshot=snapshot, ANSWER="{}")
         self.step("sandbox_mode=", snapshot=snapshot)
         self.step("-cnewer", snapshot=snapshot)
+
+    def test_uncommitted_work_under_any_diff_setting_and_force_added(self):
+        """Codex round 10: diff.noprefix made git apply strip a real folder, and a staged file that .gitignore names
+        reached the snapshot where neither git diff HEAD nor git status shows it."""
+        self.commit("one")
+        for name in ("sub/a.txt", ".gitignore", "kept.log"):
+            os.makedirs(os.path.dirname(os.path.join(self.repo, name)), exist_ok=True)
+            with open(os.path.join(self.repo, name), "w") as handle:
+                handle.write("*.log\n")
+        subprocess.run(["git", "-C", self.repo, "add", "-f", "."], env=self.env, check=True)
+        subprocess.run(["git", "-C", self.repo, "config", "diff.noprefix", "true"], env=self.env, check=True)
+        snapshot = self.step("git clone -q --no-hardlinks").strip()
+        self.step("uncommitted.patch", snapshot=snapshot)
+        shown = subprocess.run(["git", "-C", os.path.join(snapshot, "repo"), "diff", "--name-only", "HEAD"],
+                               env=self.env, capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(shown, [".gitignore", "kept.log", "sub/a.txt"])
+
+    def test_the_steps_work_through_a_symlink_and_list_no_other_review(self):
+        """Codex round 10: find does not follow a symlink it is given, and a hard-linking clone touches every object."""
+        self.commit("one")
+        real, self.repo = self.repo, os.path.join(self.temp, "link")
+        os.symlink(real, self.repo)
+        snapshot = self.step("git clone -q --no-hardlinks").strip()
+        self.step("--unrecorded", snapshot=snapshot)
+        self.step("git clone -q --no-hardlinks")  # another review begins
+        with open(os.path.join(real, "new.txt"), "w") as handle:
+            handle.write("x")
+        listed = self.step("-cnewer", snapshot=snapshot)
+        self.assertIn("link/new.txt\n", listed)
+        self.assertNotIn("/objects/", listed)
 
     def test_an_uncommitted_submodule_change_stops(self):
         """Codex round 9: git apply leaves it out of the snapshot without a word."""
@@ -125,12 +155,12 @@ class Steps(unittest.TestCase):
         link("2")
         for state in ("removed", "at its next commit"):
             with self.subTest(state):
-                snapshot = self.step("git clone -q --revision").strip()
+                snapshot = self.step("git clone -q --no-hardlinks").strip()
                 self.assertIn("a submodule changed", self.step("uncommitted.patch", code=1, snapshot=snapshot))
             os.makedirs(os.path.join(self.repo, "lib"), exist_ok=True)
 
     def test_a_repository_with_no_commit_still_gets_its_folder(self):
-        out = self.step("git clone -q --revision", code=1).splitlines()
+        out = self.step("git clone -q --no-hardlinks", code=1).splitlines()
         self.assertTrue(os.path.isdir(out[0]), out)
         self.step("--unrecorded", snapshot=out[0])
 

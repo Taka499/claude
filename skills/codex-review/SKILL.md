@@ -82,17 +82,17 @@ Codex works in a copy, so its ordinary relative-path commands land there. Its re
 snapshot=$(mktemp -d "$TMPDIR/codex-review.XXXXXX") && echo "$snapshot" || exit 1
 sha=$(git -C <repository> rev-parse --verify HEAD) ||
   { echo "no commit to snapshot: if git -C <repository> rev-list -n 1 --all prints nothing, review in place (below)"; exit 1; }
-GIT_ADVICE=0 git clone -q --revision="$sha" <repository> "$snapshot/repo" || exit 1
+GIT_ADVICE=0 git clone -q --no-hardlinks --revision="$sha" <repository> "$snapshot/repo" || exit 1
 ```
 
-For uncommitted work, carry it over, binary changes and untracked files included. `git apply` is all-or-nothing, so a failure leaves the snapshot as it was:
+For uncommitted work, carry it over, binary changes and untracked files included. `git apply` is all-or-nothing, so a failure leaves the snapshot as it was; with `--index`, a file that was added despite `.gitignore` still shows in the snapshot's `git diff HEAD`. The options on `git diff` keep your own diff settings out of the patch:
 
 ```bash
 git -C <repository> diff --ignore-submodules=none --raw HEAD > "$snapshot/changed.txt" || exit 1
 ! grep -qE '^:(160000|[0-9]+ 160000) ' "$snapshot/changed.txt" ||
   { echo "a submodule changed, and git apply does not carry that: commit it, and review the branch"; exit 1; }
-git -C <repository> diff --binary HEAD > "$snapshot/uncommitted.patch" || exit 1
-git -C "$snapshot/repo" apply --allow-empty "$snapshot/uncommitted.patch" || exit 1
+git -C <repository> diff --binary --default-prefix --no-ext-diff --no-textconv HEAD > "$snapshot/uncommitted.patch" || exit 1
+git -C "$snapshot/repo" apply --index --allow-empty "$snapshot/uncommitted.patch" || exit 1
 git -C <repository> ls-files -z --others --exclude-standard > "$snapshot/untracked.list" || exit 1
 tar -C <repository> --null -T "$snapshot/untracked.list" -cf "$snapshot/untracked.tar" || exit 1
 tar -C "$snapshot/repo" -xf "$snapshot/untracked.tar" || exit 1
@@ -125,7 +125,7 @@ What `begin` does:
 
 - **It writes `request.txt`, the fixed part of the prompt:** the diff to read, from the commit where the branch leaves the base to its tip; the contract of step 3; and every blocking finding any round of the branch raised and you have not rejected, with its evidence, each to be given a status. Those already fixed are among them, so that a fix undone since is seen. So the diff on record is the diff Codex was asked for, and no earlier finding is left out.
 - **With `--base`, it registers the round (`R3`)** in the repository's record (step 4b). From then on no merge passes until the round has a result, so a run that finds something and is interrupted before step 4b is not forgotten.
-- **It notes the repository's refs and the time,** for step 4. It comes last on purpose: cloning a local repository hard-links its object files, which updates their change time, so an earlier marker would list the clone's own work.
+- **It notes the repository's refs and the time,** for step 4. It comes last, so that step 4 lists only what was written while Codex ran. The clone has `--no-hardlinks` for the same reason: a hard link updates the change time of the repository's own object files, so a review beginning now would show up in step 4 of one already running.
 
 **A repository with no commit yet** has no `HEAD` to clone: `rev-parse --verify HEAD` stops the first block with the message above, and `git -C <repository> rev-list -n 1 --all` printing nothing confirms it. Review it in place instead: skip the clone and the copy, begin with `--unrecorded` and its form above, run Codex from `<repository>` itself wherever step 3 has `"$snapshot/repo"`, and say in the report that no snapshot was used. In step 4, set `canaries=("$snapshot/codex-canary")` and run the canary from `"$snapshot"` instead of `"$snapshot/repo"`: never point a canary into the repository. The block then expects one refusal.
 
@@ -162,7 +162,7 @@ Three things decide whether this call is worth anything:
 
 - **State the intent.** A diff does not say what invariant it was protecting. Without it Codex reviews the code that is there against no standard, and returns style notes.
 - **Ask what you actually fear**, not "review this". Generic prompts return generic prose. Name the thing: does the happy path still produce identical output, does a retry double-apply, does removing this guard swallow an error that should surface.
-- **Force the verdict.** Without the contract you get an essay you cannot act on, and no way to tell a clean review from an inconclusive one. The schema makes the verdict a field with two values.
+- **Force the verdict.** Without the contract you get an essay you cannot act on, and no way to tell a clean review from an inconclusive one. The schema makes the verdict a field with three values: `LGTM`, `CHANGES REQUESTED`, and `INCOMPLETE` for a change Codex could not read whole.
 
 Codex's log is long; its answer is `last.txt`. When waiting for the run in the background, wait for the process to exit: Codex writes `last.txt` only at the end, and nothing in the log marks the end reliably, since Codex echoes the prompt into it and a command it runs can print anything. **A run that exits with no `last.txt`, or one that is not in the schema's shape, is inconclusive**, and step 7 reports it as inconclusive, never as LGTM. If the call outlives the harness's per-call ceiling, run it in the background rather than shortening the prompt.
 
@@ -195,7 +195,7 @@ Then list every file in the repository whose content or metadata changed since t
 
 ```bash
 { common=$(git -C <repository> rev-parse --path-format=absolute --git-common-dir) &&
-  find <repository> "$common" -cnewer "$snapshot/started" -print > "$snapshot/listing.txt" &&
+  find -H <repository> "$common" -cnewer "$snapshot/started" -print > "$snapshot/listing.txt" &&
   sort -u "$snapshot/listing.txt" && echo LISTED; } > "$snapshot/written.txt" && cat "$snapshot/written.txt"
 ```
 

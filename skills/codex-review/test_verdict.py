@@ -682,6 +682,25 @@ class WhatStaysOpen(Case):
         self.review(message(F1="NOT FIXED"))
         self.git("switch", "-q", "feat")
         self.state("F1 [P1] a bug (R1, R2): open")
+        self.review(message(F1="FIXED"))
+        self.state("F1 [P1] a bug (R1, R2): fixed")  # round 10
+
+    def test_show_names_a_raise_on_another_branch_after_the_rejection(self):
+        self.review(P1)
+        self.git("switch", "-q", "-c", "other")
+        self.commit("more")
+        running = self.begin("other")
+        self.git("switch", "-q", "feat")
+        self.reject("R1", "F1", "intended")
+        self.finish(running, message(F1="NOT FIXED"))
+        self.state("F1 [P1] a bug (R1): rejected, intended; on another branch R2 raised it again")
+
+    def test_a_blank_note_settles_nothing(self):
+        """Codex round 10: FIXED with an empty note closed a finding; the contract asks what settles it."""
+        self.review(P1)
+        self.review(json.dumps({"earlier": [{"id": "F1", "status": "FIXED", "note": " "}], "findings": [],
+                                "verdict": "LGTM"}))
+        self.check(1, "round R2: inconclusive: an entry of earlier is not in the schema's shape")
 
     def test_of_two_statuses_for_one_finding_not_fixed_is_kept(self):
         for states in (("FIXED", "NOT FIXED"), ("NOT FIXED", "FIXED")):

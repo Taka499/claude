@@ -284,7 +284,7 @@ def parse(last: str) -> dict:
             continue
         for item in items:
             if not isinstance(item, dict) or set(item) != fields \
-                    or not all(isinstance(value, str) for value in item.values()):
+                    or not all(isinstance(value, str) and printable(value) for value in item.values()):
                 trouble.append(f"an entry of {key} is not in the schema's shape: {str(item)[:60]}")
                 if key == "findings" and isinstance(item, dict) and item.get("severity") in SEVERITIES:
                     findings.append((item["severity"], *(printable(str(item.get(f, ""))) for f in TEXTS)))
@@ -396,8 +396,11 @@ def covered(repo: str, base: str, rev: str) -> list[str]:
 
 
 def line(item: dict) -> str:
-    by = ", ".join(f"R{number}" for number in item["raised" if item["open"] else item["state"]])
-    return f"  {item['label']} ({by}): {item['state']}" + (f", {item['reason']}" if item["state"] == "rejected" else "")
+    """Where a finding stands, and every round that a rejection of it must name."""
+    rejected = item["state"] == "rejected"
+    by = ", ".join(f"R{number}" for number in item["rejected" if rejected else "raised"])
+    more = f"; on another branch R{item['raised'][-1]} raised it again" if rejected and item["raised"] else ""
+    return f"  {item['label']} ({by}): {item['state']}" + (f", {item['reason']}" if rejected else "") + more
 
 
 def as_begun(clone: str, head: str) -> bool:
