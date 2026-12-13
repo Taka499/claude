@@ -17,7 +17,7 @@ Two things plan 0044 needs from `/codex-review`:
 
 ## Design
 
-This is the design as of 2026-12-13, after `/codex-review` round 14. `verdict.py`'s docstring states the same rules; § Review says how they came about.
+This is the design as of 2026-12-13, after `/codex-review` round 15. `verdict.py`'s docstring states the same rules; § Review says how they came about.
 
 - **The contract cuts rounds.** The prompt asks for every finding at once, with a severity P1 (must fix), P2 (should fix before merge) or P3 (nit), evidence (a command run and its output, a file:line chain, or a quoted rule) and the smallest fix. A finding without evidence is UNVERIFIED and does not block.
 - **Where:** one SQLite file, `codex-review/rounds.db` in the repository's common git directory. Every worktree shares it, so a coordinator's merge in the main checkout sees a worker's review; nothing is committed or published.
@@ -188,9 +188,15 @@ The tables gained three columns for this. The two rounds recorded before were ca
 - **F31, F34 (P2), untracked files:** the clone's own ignore rules could hide one that was copied, and one staged while the work was being copied was in neither list. `begin` now names the files step 2 copied, and step 2 ends by comparing the work with what it copied.
 - **F35 (P2), `--only` took a path as a pattern.** Now a path is a name.
 
+`/codex-review` round 15 (2026-12-13), on `f4ee825`, recorded as R10: CHANGES REQUESTED; SANDBOX HELD. Nothing on the path a merge relies on: every finding left concerns reviews of uncommitted work, which a person reads and no merge uses.
+
+- **Fixed:** F31 (P2), names with a carriage return or bytes that are not UTF-8; with it a line break in a file name, which the security plugin found, could become a line of the prompt. Each name is now a JSON string. F23 (P2), the `GIT_DIFF_OPTS` variable. F36 (P2), an untracked file saved while it was being copied: step 2 archives twice and compares.
+- **Rejected,** with these reasons in the record: F34 (P2) needs one file staged, unstaged and staged again, each between two given commands of one block. F37 (P2) wants refs compared for these reviews too: a ref that moved is in the listing of step 4 already, as its file or `packed-refs`, and has to be explained.
+- **Left:** F38 (P3), `--only README.md/` also matches a file of that name.
+
 ## Verification
 
 - `python3 -m unittest discover -s skills/codex-review`: all pass.
-- 117 ways to break `verdict.py`, one at a time, each watched to make a test fail, but one: without `status.state <> 'NOT FIXED'` in `STANDING` nothing changes, since a `NOT FIXED` raises its finding anew. It stays, so that the query says what it means. Earlier versions of the list let a few through, each a gap in the tests, closed with a case, or a condition that could never matter, removed.
+- 118 ways to break `verdict.py`, one at a time, each watched to make a test fail, but one: without `status.state <> 'NOT FIXED'` in `STANDING` nothing changes, since a `NOT FIXED` raises its finding anew. It stays, so that the query says what it means. Earlier versions of the list let a few through, each a gap in the tests, closed with a case, or a condition that could never matter, removed.
 - `test_skill_steps.py` follows the skill from the snapshot to `check` with its own blocks, so a step that needs a value no earlier step leaves fails there.
 - This branch's own reviews, from round 6 on, ran the new contract and are in its record. The last round and what `check` printed are in the pull request, since writing them here would be one more commit to review.
