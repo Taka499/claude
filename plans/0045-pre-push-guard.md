@@ -29,7 +29,7 @@ Scope: the user's own repositories, read as the `reference-transaction` hook rea
 
 ## What it does not stop
 
-- `git push --no-verify`, which skips pre-push hooks, config-defined ones included. Proposed to the user: deny rules `Bash(git push --no-verify*)` and `Bash(git push * --no-verify*)` in `~/.claude/settings.json` (untracked, ADR 0002; a permission change needs the user's go under plan 0044 D2).
+- `git push --no-verify`, which skips pre-push hooks, config-defined ones included. Applied on 2026-12-12 with the user's go (a permission change, plan 0044 D2): deny rules `Bash(git push --no-verify*)` and `Bash(git push * --no-verify*)` in `~/.claude/settings.json` (untracked, ADR 0002). A text rule, so a spelling it does not match still gets through.
 - `git push --mirror` on the command line: the hook cannot see the flag or the deletions. Plan 0043's deny rules name it; the GitHub ruleset blocks deletion on public repositories.
 - A `hook.protect-push.*` setting given for one command (`hook.protect-push.enabled=false`), behind the `Bash(git -c *)` ask rule. `core.hooksPath=/dev/null` does not skip a config-defined pre-push hook on git 2.56.1 (Codex, rounds 1 and 2, by a read-only check; not re-measured here, since a bypass probe was refused by the auto-mode classifier).
 - A symbolic ref or filesystem alias on the receiving side (`refs/heads/alias` → `develop`; `maſter` on a case-insensitive disk): the hook sees only the name pushed to. On GitHub neither reaches `develop`: a push creates no symbolic ref, and refs are case-sensitive names, not files.
