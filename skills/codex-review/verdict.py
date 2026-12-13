@@ -7,7 +7,7 @@
     verdict.py --repo R record --snapshot DIR (--held [--moved-ref REF]... | --not-held WHY) [--no-answer]
         step 4b: save the round's result; prints its findings with their numbers (F12)
     verdict.py --repo R raise --round R3 --severity P1 --title T --evidence E --fix F
-        a blocking finding read by hand in R3's answer or log, or made in reading the diff yourself
+        a blocking finding read by hand in R3's answer or log, which an UNREAD finding asked for
     verdict.py --repo R reject --finding F12 --round R3 [--round R5]... --reason WHY
         step 5: a blocking finding that will not be fixed; the rounds are all those that raised it
     verdict.py --repo R check --base BASE [--rev REV]
@@ -81,6 +81,7 @@ Your final answer is JSON in the schema you were given. Set verdict to CHANGES R
 an earlier finding that is NOT FIXED, and to LGTM otherwise.
 
 """
+DIFF = "git diff --ignore-submodules=none --no-ext-diff --no-textconv"  # whatever the repository's settings hide
 NO_EARLIER = "There are no earlier findings: leave `earlier` empty."
 EARLIER = """Earlier findings of this branch. Give each its status under `earlier`, by its number: FIXED, NOT FIXED or FIXED
 DIFFERENTLY, with a note: what is still open and the evidence for it, or what settles it. One you see as still open is
@@ -347,6 +348,17 @@ def answers_for(repo: str, rounds: list[sqlite3.Row], base: str, rev: str) -> sq
     return own[-1] if own else None
 
 
+def relied_on(repo: str, rounds: list[sqlite3.Row], base: str, rev: str) -> tuple[sqlite3.Row | None, str]:
+    """The round whose word on rev is taken; or none, and why, the reason empty when no round reviewed rev."""
+    for entry in rounds:
+        if entry["recorded"] is None:
+            return None, (f"round R{entry['id']} has begun and has no result: {entry['snapshot']}. Record it; if it was"
+                          " interrupted, with --not-held and --no-answer")
+    last = answers_for(repo, rounds, base, rev)
+    reason = last and why_not(repo, last, base)
+    return (None, f"round R{last['id']}: {reason}") if reason else (last, "")
+
+
 def covered(repo: str, base: str, rev: str) -> list[str]:
     """The commits whose review is a review of rev: rev, and back from it past each merge of a commit base contains
     that is exactly what git makes of its two parents on its own."""
@@ -362,8 +374,17 @@ def covered(repo: str, base: str, rev: str) -> list[str]:
 
 
 def line(item: dict) -> str:
-    by = ", ".join(f"R{number}" for number in item[item["state"]])
+    raised = sorted(item["open"] + item["fixed"]) if item["open"] else item[item["state"]]
+    by = ", ".join(f"R{number}" for number in raised)
     return f"  {item['label']} ({by}): {item['state']}" + (f", {item['reason']}" if item["state"] == "rejected" else "")
+
+
+def as_begun(clone: str, head: str) -> bool:
+    """Whether the snapshot Codex read is still there and clean at head."""
+    try:
+        return commit(clone, "HEAD") == head and not git(clone, "status", "--porcelain", "--untracked-files=all")
+    except (Refused, subprocess.CalledProcessError):
+        return False
 
 
 def in_full(db: sqlite3.Connection, item: dict) -> str:
@@ -409,7 +430,7 @@ def cmd_begin(args: argparse.Namespace) -> int:
         asked = [item for item in standing(db, rounds, None) if item["open"] and item["severity"] != "UNREAD"]
         db.executemany("insert into offered values (?, ?, ?)",
                        [(number, item["id"], raised) for item in asked for raised in item["open"]])
-        where, how = clone, f"`git diff {base}...{head}`, the whole of it"
+        where, how = clone, f"`{DIFF} {base}...{head}`, the whole of it"
         earlier = EARLIER + "\n".join(in_full(db, item) for item in asked) if asked else NO_EARLIER
         said = f"round R{number} on {head[:12]}, from {base[:12]}; earlier findings asked about: {len(asked)}"
     for name, text in (("request.txt", REQUEST.format(where=where, how=how, earlier=earlier)),
@@ -424,7 +445,6 @@ def cmd_begin(args: argparse.Namespace) -> int:
 
 def cmd_record(args: argparse.Namespace) -> int:
     snapshot = os.path.realpath(args.snapshot)
-    clone = os.path.join(snapshot, "repo")
     db = open_record(args.repo, write=True)
     entry = db.execute("select id, head, message from round left join result on result.round = round.id"
                        " where snapshot = ?", (snapshot,)).fetchone()
@@ -444,17 +464,18 @@ def cmd_record(args: argparse.Namespace) -> int:
         if log is None or (read(os.path.join(snapshot, "sandbox.txt")) or "").strip() != "yes":
             raise Refused("step 4's sandbox check did not say it held (sandbox.txt, review.txt): use --not-held")
         before = read(os.path.join(snapshot, "refs.txt"))
-        if before is None or read(os.path.join(snapshot, "written.txt")) is None:
-            raise Refused("step 4 has not listed what was written (written.txt, refs.txt): finish it, or use --not-held")
+        written = read(os.path.join(snapshot, "written.txt")) or ""
+        if before is None or written.splitlines()[-1:] != ["LISTED"]:
+            raise Refused("step 4 has not listed all that was written (written.txt, refs.txt): finish it, or use"
+                          " --not-held")
         moved = {ref.split()[0] for ref in set(before.splitlines()) ^ set(refs(args.repo).splitlines()) if ref}
         if moved - set(args.moved_ref):
             raise Refused("moved since the round began: " + ", ".join(sorted(moved - set(args.moved_ref))) + "\nName"
                           " each one you can explain with --moved-ref, or use --not-held")
     result = parse(last) if last else {"verdict": None, "trouble": [], "findings": [], "statuses": {}}
     trouble = result["trouble"]
-    if last and (commit(clone, "HEAD") != entry["head"] or git(clone, "status", "--porcelain",
-                                                               "--untracked-files=all")):
-        trouble.append("the snapshot is not as it was when the round began")
+    if last and not as_begun(os.path.join(snapshot, "repo"), entry["head"]):
+        trouble.append("the snapshot is gone, or not as it was when the round began")
     asked = {row["finding"] for row in db.execute("select finding from offered where round = ?", (entry["id"],))}
     for finding in sorted(set(result["statuses"]) - asked):
         trouble.append(f"it gives a status to F{finding}, which it was not asked about")
@@ -462,8 +483,9 @@ def cmd_record(args: argparse.Namespace) -> int:
     if trouble:
         result["findings"].append(("UNREAD", printable(f"the answer of round R{entry['id']} is off its contract, so"
                                                        f" read it whole: {'; '.join(trouble)}"), "", ""))
-    elif not last and log:
-        result["findings"].append(("UNREAD", f"round R{entry['id']} ended without an answer, so read its log", "", ""))
+    elif not last:
+        result["findings"].append(("UNREAD", f"round R{entry['id']} ended without an answer, " + (
+            "so read its log" if log else "and its log is gone, with whatever it had found"), "", ""))
     db.execute("insert into result values (?, ?, ?, ?, ?, ?, ?)",
                (entry["id"], now(), "" if args.held else printable(args.not_held), result["verdict"],
                 printable("; ".join(trouble)) if last else "Codex gave no answer", last or "", log or ""))
@@ -487,8 +509,8 @@ def add_finding(db: sqlite3.Connection, number: int, severity: str, title: str, 
 
 def cmd_raise(args: argparse.Namespace) -> int:
     db = open_record(args.repo, write=True)
-    if not db.execute("select 1 from result where round = ?", (args.round,)).fetchone():
-        raise Refused(f"there is no result of a round R{args.round}")
+    if not db.execute("select 1 from finding where round = ? and severity = 'UNREAD'", (args.round,)).fetchone():
+        raise Refused(f"there is no round R{args.round} whose answer had to be read by hand (UNREAD)")
     finding = add_finding(db, args.round, args.severity, *(printable(getattr(args, name)) for name in TEXTS))
     db.execute("commit")
     print(f"raised F{finding} [{args.severity}] {printable(args.title)}, as a finding of round R{args.round}")
@@ -517,19 +539,14 @@ def cmd_check(args: argparse.Namespace) -> int:
     base, rev = commit(args.repo, args.base), commit(args.repo, args.rev)
     db = open_record(args.repo)
     rounds = rounds_of(db, args.repo, base, rev)
-    for entry in rounds:
-        if entry["recorded"] is None:
-            raise Refused(f"round R{entry['id']} has begun and has no result: {entry['snapshot']}. Record it; if it was"
-                          " interrupted, with --not-held and --no-answer")
-    last = answers_for(args.repo, rounds, base, rev)
+    last, reason = relied_on(args.repo, rounds, base, rev)
+    if reason:
+        raise Refused(reason)
     if last is None:
         print(f"no Codex round reviewed {args.rev} ({rev[:12]})" + (
             f"; the newest of the {len(rounds)} before it, R{rounds[-1]['id']}, reviewed {rounds[-1]['head'][:12]}"
             if rounds else ""), file=sys.stderr)
         return NONE_COVERS
-    reason = why_not(args.repo, last, base)
-    if reason:
-        raise Refused(f"round R{last['id']}: {reason}")
     found = standing(db, rounds, last["id"])
     if any(item["open"] for item in found):
         raise Refused("\n".join([f"round R{last['id']}: {last['verdict']}"] + [line(i) for i in found if i["open"]]))
@@ -558,10 +575,10 @@ def cmd_show(args: argparse.Namespace) -> int:
         reason = why_not(args.repo, entry, base)
         print(f"R{entry['id']} {entry['begun']} on {entry['head'][:12]}: {entry['verdict'] or 'no verdict'}"
               f"{'; cannot be relied on: ' + reason if reason else ''}")
-    last = answers_for(args.repo, rounds, base, rev)
-    relied = last is not None and why_not(args.repo, last, base) is None
-    print(f"R{last['id']} answers for {rev[:12]}" if relied else f"no round check can rely on answers for {rev[:12]}")
-    for item in standing(db, rounds, last["id"] if relied else None):
+    last, reason = relied_on(args.repo, rounds, base, rev)
+    print(f"R{last['id']} answers for {rev[:12]}" if last else
+          f"no round answers for {rev[:12]}: {reason or 'none reviewed it'}")
+    for item in standing(db, rounds, last and last["id"]):
         print(line(item))
     return 0
 

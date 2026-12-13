@@ -115,7 +115,7 @@ class Case(unittest.TestCase):
     def finish(self, snapshot: str, last: str | None, *how: str, code: int = 0, text: str = "",
                sandbox: str | None = "yes") -> str:
         for name, content in (("review.txt", CODEX_LOG), ("last.txt", last), ("sandbox.txt", sandbox),
-                              ("written.txt", "")):
+                              ("written.txt", "/a/file\nLISTED\n")):
             if content is not None:
                 self.write(snapshot, name, content)
         return self.expect(code, text, "record", "--snapshot", snapshot, *(how or ("--held",)))
@@ -147,7 +147,7 @@ class WhatARoundSays(Case):
 
     def test_a_branch_with_no_round(self):
         self.check(3, "no Codex round reviewed HEAD")
-        self.state("no round check can rely on answers for")
+        self.state("none reviewed it")
         self.reject("R1", "F1", code=1)
         self.check(3)  # a refused step leaves no half-made record
 
@@ -246,7 +246,7 @@ class WhatARoundReviewed(Case):
         snapshot = self.begin()
         with open(os.path.join(snapshot, "request.txt")) as handle:
             request = handle.read()
-        self.assertIn(f"`git diff {base}...{head}`", request)
+        self.assertIn(f"`git diff --ignore-submodules=none --no-ext-diff --no-textconv {base}...{head}`", request)
         self.assertIn(os.path.realpath(os.path.join(snapshot, "repo")), request)
         self.git("rev-parse", "--verify", f"{base}^{{commit}}", repo=os.path.join(snapshot, "repo"))
 
@@ -408,6 +408,8 @@ class HowARoundEnded(Case):
         shutil.rmtree(snapshot)
         self.expect(0, "INCONCLUSIVE", "record", "--snapshot", snapshot, "--not-held", "it was killed", "--no-answer")
         self.check(1, "was not shown to hold: it was killed")
+        self.review(LGTM)  # what it printed before its log was lost may have named a finding (Codex round 8)
+        self.check(1, "F1 [UNREAD] round R1 ended without an answer, and its log is gone")
 
     def test_a_round_whose_sandbox_was_not_shown_does_not_count(self):
         self.review(LGTM, "--not-held", "step 4 found a commit I did not make")
@@ -422,7 +424,11 @@ class HowARoundEnded(Case):
         self.write(snapshot, "sandbox.txt", "yes")
         self.expect(1, "did not say it held", "record", "--snapshot", snapshot, "--held")  # no log, so no header
         self.write(snapshot, "review.txt", CODEX_LOG)
-        self.expect(1, "has not listed what was written", "record", "--snapshot", snapshot, "--held")
+        for listing in (None, "", "/a/file\n"):
+            with self.subTest(listing=listing):
+                if listing is not None:
+                    self.write(snapshot, "written.txt", listing)
+                self.expect(1, "has not listed all that was written", "record", "--snapshot", snapshot, "--held")
 
     def test_a_ref_that_moved_must_be_named(self):
         """Codex rounds 4 and 5: a ref that moved during the run, and a check of it that can fail unseen."""
@@ -439,10 +445,10 @@ class HowARoundEnded(Case):
         self.git("branch", "-D", "new")
         self.finish(snapshot, LGTM, code=1, text="began: refs/heads/new")
         os.remove(os.path.join(snapshot, "refs.txt"))
-        self.finish(snapshot, LGTM, code=1, text="has not listed what was written")
+        self.finish(snapshot, LGTM, code=1, text="has not listed all that was written")
 
     def test_a_snapshot_changed_during_the_run(self):
-        for change in ("commit", "file"):
+        for number, change in enumerate(("commit", "file"), 1):
             with self.subTest(change):
                 snapshot = self.begin()
                 clone = os.path.join(snapshot, "repo")
@@ -451,7 +457,7 @@ class HowARoundEnded(Case):
                 else:
                     self.write(clone, "new.txt", "x")
                 self.finish(snapshot, LGTM)
-                self.check(1, "not as it was when the round began")
+                self.check(1, f"round R{number}: inconclusive: the snapshot is gone, or not as it was")
 
     def test_recording_twice(self):
         snapshot = self.begin()
@@ -504,7 +510,7 @@ class WhatStaysOpen(Case):
         a, b = self.begin(), self.begin()
         self.finish(a, message(F1="NOT FIXED"))
         self.finish(b, message(F1="FIXED"))
-        self.check(1, "F1 [P1] a bug (R2): open")
+        self.check(1, "F1 [P1] a bug (R1, R2): open")
         self.review(message(F1="FIXED"))
         self.check(0)
 
@@ -601,6 +607,45 @@ class WhatStaysOpen(Case):
         self.review(P1)
         self.review(message(F1="FIXED"), "--not-held", "x")
         self.state("F1 [P1] a bug (R1): open")
+        running = self.begin()
+        self.review(message(F1="FIXED"))
+        self.state("F1 [P1] a bug (R1): open")  # round 8: nor one that another round, still running, holds back
+        self.finish(running, LGTM)
+        self.state("F1 [P1] a bug (R1): fixed")
+
+    def test_an_answer_outlives_its_clone(self):
+        """Codex round 8: with the clone gone, record stopped before saving the answer, and the round stayed pending."""
+        snapshot = self.begin()
+        shutil.rmtree(os.path.join(snapshot, "repo"))
+        self.finish(snapshot, P1, text="INCONCLUSIVE")
+        self.check(1, "the snapshot is gone")
+        self.state("F1 [P1] a bug (R1): open")
+
+    def test_the_diff_shows_a_submodule_the_repository_hides(self):
+        """Codex round 8: with ignore = all, a plain git diff does not show a submodule's new commit."""
+        self.write(self.repo, ".gitmodules", '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n')
+        self.git("add", ".gitmodules")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},lib")
+        self.git("commit", "-q", "-m", "a submodule")
+        self.git("switch", "-q", "-C", "develop")
+        self.git("switch", "-q", "-C", "feat")
+        self.git("update-index", "--cacheinfo", f"160000,{'2' * 40},lib")
+        self.git("commit", "-q", "-m", "its next commit")
+        snapshot = self.begin()
+        with open(os.path.join(snapshot, "request.txt")) as handle:
+            command = re.search("`(git diff [^`]*)`", handle.read()).group(1).split()[1:]
+        clone = os.path.join(snapshot, "repo")
+        self.assertEqual(self.git("diff", command[-1], repo=clone), "")
+        self.assertIn("+Subproject commit 2222", self.git(*command, repo=clone))
+
+    def test_show_names_every_round_a_rejection_must(self):
+        """Codex round 8: R3 was asked about R1's raise only, so show named R2 alone, and reject wanted both."""
+        self.review(P1)
+        a, b = self.begin(), self.begin()
+        self.finish(a, message(F1="NOT FIXED"))
+        self.finish(b, message(F1="FIXED"))
+        self.state("F1 [P1] a bug (R1, R2): open")
+        self.reject("R1 R2", "F1")
 
     def test_of_two_statuses_for_one_finding_not_fixed_is_kept(self):
         for states in (("FIXED", "NOT FIXED"), ("NOT FIXED", "FIXED")):
@@ -699,7 +744,7 @@ class TheRecord(Case):
         at_once("begin", "--base", "develop")
         for snapshot in snapshots:
             for name, content in (("review.txt", CODEX_LOG), ("last.txt", P1), ("sandbox.txt", "yes"),
-                                  ("written.txt", "")):
+                                  ("written.txt", "/a/file\nLISTED\n")):
                 self.write(snapshot, name, content)
         at_once("record", "--held")
         self.assertEqual(self.verdict("check", "--base", "develop").stderr.count("[P1]"), 6)
@@ -758,8 +803,10 @@ sys.exit(code)
         self.expect(0, '"evidence": "e"', "show", "--round", "R1")
         self.expect(0, "OpenAI Codex v0.172.0", "show", "--round", "R1")
         self.expect(1, "no result of a round R9", "show", "--round", "R9")
-        self.expect(1, "no result of a round R9", "raise", "--round", "R9", "--severity", "P1", "--title", "t",
-                    "--evidence", "e", "--fix", "f")
+        self.review(P1)
+        for number in ("R9", "R1"):
+            self.expect(1, "whose answer had to be read by hand", "raise", "--round", number, "--severity", "P1",
+                        "--title", "t", "--evidence", "e", "--fix", "f")
 
     def test_bad_usage_is_its_own_status(self):
         for step in (("check",), ("show",), ("begin", "--snapshot", "x"), ("record", "--snapshot", "x"),

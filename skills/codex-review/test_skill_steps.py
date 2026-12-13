@@ -80,11 +80,27 @@ class Steps(unittest.TestCase):
         self.step("codex exec --sandbox read-only -c", snapshot=snapshot,
                   ANSWER='{"earlier": [], "findings": [], "verdict": "LGTM"}')
         with open(os.path.join(self.temp, "asked")) as handle:
-            self.assertRegex(handle.read(), r"(?s)`git diff [0-9a-f]{40}\.\.\.[0-9a-f]{40}`.*INTENT: \"quoted\" \$\(touch")
+            self.assertRegex(handle.read(), r"(?s)`git diff --[-a-z= ]+ [0-9a-f]{40}\.\.\.[0-9a-f]{40}`.*INTENT: \"quoted\" \$\(touch")
         self.assertEqual(self.step("sandbox_mode=", snapshot=snapshot).strip(), "SANDBOX HELD")
         self.assertNotIn("refs/", self.step("-cnewer", snapshot=snapshot))
         self.assertIn("recorded round R1", self.step("record --snapshot", snapshot=snapshot))
         self.assertEqual(self.verdict("check", "--base", "develop").returncode, 0)
+
+    def test_the_listing_covers_the_git_directory_of_a_worktree(self):
+        """Codex round 8: in a linked worktree .git is a file, so a commit made there left no trace in the listing."""
+        self.commit("one")
+        main, self.repo = self.repo, os.path.join(self.temp, "linked")
+        subprocess.run(["git", "-C", main, "worktree", "add", "-q", "-b", "feat", self.repo], env=self.env, check=True)
+        snapshot = self.step("git clone -q --revision").strip()
+        self.step("--unrecorded", snapshot=snapshot)
+        self.commit("written by Codex")
+        listed = self.step("-cnewer", snapshot=snapshot).splitlines()
+        self.assertIn(os.path.join(main, ".git/refs/heads/feat"), listed)
+        self.assertEqual(listed[-1], "LISTED")
+        self.repo = os.path.join(self.temp, "gone")
+        self.step("-cnewer", snapshot=snapshot, code=128)
+        with open(os.path.join(snapshot, "written.txt")) as handle:
+            self.assertNotIn("LISTED", handle.read())
 
     def test_uncommitted_work(self):
         self.commit("one")
