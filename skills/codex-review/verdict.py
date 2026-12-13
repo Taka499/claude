@@ -442,13 +442,16 @@ def in_full(db: sqlite3.Connection, item: dict) -> str:
 
 def copied(snapshot: str, paths: list[str]) -> str:
     """The untracked files step 2 copied into the snapshot, those under some paths only if any are given. Asked of the
-    clone, git would leave out any that the clone's own ignore rules name."""
-    names = read(os.path.join(snapshot, "untracked.list"))
-    if names is None:
-        raise Refused("step 2 has not copied the uncommitted work (untracked.list)")
+    clone, git would leave out any that the clone's own ignore rules name. Each is a JSON string: a name can hold a line
+    break, which must not become a line of the prompt."""
+    try:
+        with open(os.path.join(snapshot, "untracked.list"), "rb") as handle:
+            names = [os.fsdecode(name) for name in handle.read().split(b"\0") if name]
+    except FileNotFoundError:
+        raise Refused("step 2 has not copied the uncommitted work (untracked.list)") from None
     under = [os.path.normpath(path) for path in paths]
-    return shlex.join(name for name in names.split("\0") if name and (not under or any(
-        path in (".", name) or name.startswith(path + "/") for path in under)))
+    return ", ".join(json.dumps(name) for name in names if not under or any(
+        path in (".", name) or name.startswith(path + "/") for path in under))
 
 
 def claim(snapshot: str) -> TextIO:
@@ -468,7 +471,7 @@ def cmd_begin(args: argparse.Namespace) -> int:
     where, earlier, said, db = clone, NO_EARLIER, "a review no merge can rely on; nothing is registered", None
     if args.uncommitted:
         if os.path.isdir(clone):
-            how = f"`{DIFF} HEAD{only}`, and these untracked files: {copied(snapshot, args.only) or 'none'}"
+            how = f"`{DIFF} HEAD{only}`, and these untracked files, as JSON strings: {copied(snapshot, args.only) or 'none'}"
         else:  # a repository with no commit, reviewed in place
             where = os.path.realpath(args.repo)
             how = (f"`{STATUS}{only}`, `{DIFF} --cached{only}`, `{DIFF}{only}`, and each untracked file the first one"

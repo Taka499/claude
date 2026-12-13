@@ -91,7 +91,7 @@ For uncommitted work, carry it over, binary changes and untracked files included
 git -C <repository> diff --ignore-submodules=none --raw HEAD > "$snapshot/changed.txt" || exit 1
 ! grep -qE '^:(160000|[0-9]+ 160000) ' "$snapshot/changed.txt" ||
   { echo "a submodule changed, and the snapshot would not hold its commits: a person has to review that"; exit 1; }
-patch() { git -C "$1" diff --binary --full-index -U3 --no-color --default-prefix --no-ext-diff --no-textconv HEAD; }
+patch() { GIT_DIFF_OPTS= git -C "$1" diff --binary --full-index -U3 --no-color --default-prefix --no-ext-diff --no-textconv HEAD; }
 patch <repository> > "$snapshot/uncommitted.patch" || exit 1
 git -C "$snapshot/repo" apply --index --whitespace=nowarn --allow-empty "$snapshot/uncommitted.patch" || exit 1
 patch "$snapshot/repo" > "$snapshot/applied.patch" || exit 1
@@ -100,10 +100,12 @@ cmp "$snapshot/uncommitted.patch" "$snapshot/applied.patch" ||
 git -C <repository> ls-files -z --others --exclude-standard > "$snapshot/untracked.list" || exit 1
 tar -C <repository> --null -T "$snapshot/untracked.list" -cf "$snapshot/untracked.tar" || exit 1
 tar -C "$snapshot/repo" -xf "$snapshot/untracked.tar" || exit 1
-patch <repository> > "$snapshot/uncommitted.again" &&
+tar -C <repository> --null -T "$snapshot/untracked.list" -cf "$snapshot/untracked.again.tar" &&
+  patch <repository> > "$snapshot/uncommitted.again" &&
   git -C <repository> ls-files -z --others --exclude-standard > "$snapshot/untracked.again" &&
   cmp "$snapshot/uncommitted.patch" "$snapshot/uncommitted.again" &&
-  cmp "$snapshot/untracked.list" "$snapshot/untracked.again" ||
+  cmp "$snapshot/untracked.list" "$snapshot/untracked.again" &&
+  cmp "$snapshot/untracked.tar" "$snapshot/untracked.again.tar" ||
   { echo "the work changed while it was copied: start again with a fresh snapshot"; exit 1; }
 [ "$(git -C <repository> rev-parse HEAD)" = "$(git -C "$snapshot/repo" rev-parse HEAD)" ] ||
   { echo "the branch moved since the snapshot was taken: start again with a fresh one"; exit 1; }

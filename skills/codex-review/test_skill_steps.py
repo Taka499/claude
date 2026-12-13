@@ -134,7 +134,7 @@ class Steps(unittest.TestCase):
         for setting, value in (("diff.noprefix", "true"), ("diff.context", "0"), ("color.ui", "always")):
             subprocess.run(["git", "-C", self.repo, "config", setting, value], env=self.env, check=True)
         snapshot = self.step("git clone -q --no-hardlinks").strip()
-        self.step("uncommitted.patch", snapshot=snapshot)
+        self.step("uncommitted.patch", snapshot=snapshot, GIT_DIFF_OPTS="--unified=0")
         shown = subprocess.run(["git", "-C", os.path.join(snapshot, "repo"), "diff", "--name-only", "HEAD"],
                                env=self.env, capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(shown, [".gitignore", "edited.txt", "kept.log", "sub/a.txt"])
@@ -167,14 +167,18 @@ class Steps(unittest.TestCase):
 
     def test_work_that_changes_while_it_is_copied_stops(self):
         """Codex round 14: a file staged after the patch was made and before the list was is in neither."""
+        with open(os.path.join(self.repo, "tracked.txt"), "w") as handle:
+            handle.write("x")
+        subprocess.run(["git", "-C", self.repo, "add", "tracked.txt"], env=self.env, check=True)
         self.commit("one")
         for name in ("new.txt", "other.txt"):
             with open(os.path.join(self.repo, name), "w") as handle:
                 handle.write("x")
         with open(os.path.join(self.temp, "tar"), "w") as handle:
-            handle.write(f'#!/bin/bash\neval "$MEANWHILE"\nexec {shutil.which("tar")} "$@"\n')
+            handle.write(f'#!/bin/bash\n[[ "$*" = *untracked.again.tar ]] && eval "$MEANWHILE"\nexec {shutil.which("tar")} "$@"\n')
         os.chmod(handle.name, stat.S_IRWXU)
-        for meanwhile in (f"git -C {self.repo} add new.txt", f"touch {self.repo}/late.txt"):
+        for meanwhile in (f"git -C {self.repo} add new.txt", f"touch {self.repo}/late.txt",
+                          f"echo saved >> {self.repo}/other.txt", f"echo saved >> {self.repo}/tracked.txt"):
             with self.subTest(meanwhile):
                 snapshot = self.step("git clone -q --no-hardlinks").strip()
                 self.assertIn("changed while it was copied",
