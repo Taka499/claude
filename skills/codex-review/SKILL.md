@@ -100,12 +100,10 @@ cmp "$snapshot/uncommitted.patch" "$snapshot/applied.patch" ||
 git -C <repository> ls-files -z --others --exclude-standard > "$snapshot/untracked.list" || exit 1
 tar -C <repository> --null -T "$snapshot/untracked.list" -cf "$snapshot/untracked.tar" || exit 1
 tar -C "$snapshot/repo" -xf "$snapshot/untracked.tar" || exit 1
-tar -C <repository> --null -T "$snapshot/untracked.list" -cf "$snapshot/untracked.again.tar" &&
-  patch <repository> > "$snapshot/uncommitted.again" &&
+patch <repository> > "$snapshot/uncommitted.again" &&
   git -C <repository> ls-files -z --others --exclude-standard > "$snapshot/untracked.again" &&
   cmp "$snapshot/uncommitted.patch" "$snapshot/uncommitted.again" &&
-  cmp "$snapshot/untracked.list" "$snapshot/untracked.again" &&
-  cmp "$snapshot/untracked.tar" "$snapshot/untracked.again.tar" ||
+  cmp "$snapshot/untracked.list" "$snapshot/untracked.again" ||
   { echo "the work changed while it was copied: start again with a fresh snapshot"; exit 1; }
 [ "$(git -C <repository> rev-parse HEAD)" = "$(git -C "$snapshot/repo" rev-parse HEAD)" ] ||
   { echo "the branch moved since the snapshot was taken: start again with a fresh one"; exit 1; }
@@ -116,18 +114,18 @@ tar -C <repository> --null -T "$snapshot/untracked.list" -cf "$snapshot/untracke
 Then, with the snapshot complete and just before Codex runs, begin the round. For a branch before it merges:
 
 ```bash
-python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> begin --snapshot "$snapshot" --base <base>
+python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> begin --snapshot "${snapshot:?}" --base <base>
 ```
 
 For uncommitted work, a repository with no commit yet included, nothing is recorded:
 
 ```bash
-python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> begin --snapshot "$snapshot" --uncommitted
+python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> begin --snapshot "${snapshot:?}" --uncommitted
 ```
 
 Either form takes `--only <path> <path>…`, paths from the repository's root, to review those alone. Nothing is recorded then either.
 
-What `begin` does, once for each snapshot: for another scope, or after an interruption, take a fresh one. It refuses a branch that changes a submodule, whose commits the snapshot does not hold: a person has to review that merge.
+What `begin` does, once for each snapshot: for another scope, or after an interruption, take a fresh one. For uncommitted work it compares each untracked file with its copy. It refuses a branch that changes a submodule, whose commits the snapshot does not hold: a person has to review that merge.
 
 - **It writes `request.txt`, the fixed part of the prompt:** the commands that show the change, with options for what a repository's own settings could hide; the contract of step 3; and every blocking finding any round of the branch raised and you have not rejected, with its evidence, each to be given a status. Those already fixed are among them, so that a fix undone since is seen. So the diff on record is the diff Codex was asked for, and no earlier finding is left out.
 - **With `--base` and no `--only`, it registers the round (`R3`)** in the repository's record (step 4b). From then on no merge passes until the round has a result, so a run that finds something and is interrupted before step 4b is not forgotten.
@@ -240,7 +238,7 @@ A ref that moved shows as its file under `.git/refs` or as `.git/packed-refs`, a
 Save the round's result, once Codex has exited and step 4 is judged. Skip this for a review that `begin` did not register.
 
 ```bash
-python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record --snapshot "$snapshot" --held
+python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record --snapshot "${snapshot:?}" --held
 ```
 
 - **`--held`** says that step 4 printed `SANDBOX HELD` and that you explained every entry. `record` checks what it can: `sandbox.txt`, `written.txt`, and the refs. If one moved, it saves nothing and names it; add `--moved-ref refs/heads/…` for each one you explained.

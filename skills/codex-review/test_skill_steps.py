@@ -76,7 +76,7 @@ class Steps(unittest.TestCase):
         subprocess.run(["git", "-C", self.repo, "switch", "-q", "-c", "feat"], env=self.env, check=True)
         self.commit("the change")
         snapshot = self.step("git clone -q --no-hardlinks").strip()
-        self.assertIn("began round R1", self.step("begin --snapshot \"$snapshot\" --base", snapshot=snapshot))
+        self.assertIn("began round R1", self.step("--base <base>", snapshot=snapshot))
         self.intent(snapshot)
         self.step("codex exec --sandbox read-only -c", snapshot=snapshot,
                   ANSWER='{"earlier": [], "findings": [], "verdict": "LGTM"}')
@@ -175,14 +175,17 @@ class Steps(unittest.TestCase):
             with open(os.path.join(self.repo, name), "w") as handle:
                 handle.write("x")
         with open(os.path.join(self.temp, "tar"), "w") as handle:
-            handle.write(f'#!/bin/bash\n[[ "$*" = *untracked.again.tar ]] && eval "$MEANWHILE"\nexec {shutil.which("tar")} "$@"\n')
+            handle.write(f'#!/bin/bash\n[[ "$*" = *-xf* ]] && eval "$MEANWHILE"\nexec {shutil.which("tar")} "$@"\n')
         os.chmod(handle.name, stat.S_IRWXU)
         for meanwhile in (f"git -C {self.repo} add new.txt", f"touch {self.repo}/late.txt",
-                          f"echo saved >> {self.repo}/other.txt", f"echo saved >> {self.repo}/tracked.txt"):
+                          f"echo saved >> {self.repo}/tracked.txt"):
             with self.subTest(meanwhile):
                 snapshot = self.step("git clone -q --no-hardlinks").strip()
                 self.assertIn("changed while it was copied",
                               self.step("uncommitted.patch", code=1, snapshot=snapshot, MEANWHILE=meanwhile))
+        snapshot = self.step("git clone -q --no-hardlinks").strip()
+        self.step("uncommitted.patch", snapshot=snapshot, MEANWHILE=f"echo saved >> {self.repo}/other.txt")
+        self.step("--uncommitted", snapshot=snapshot, code=1)
 
     def test_the_steps_work_through_a_symlink_and_list_no_other_review(self):
         """Codex round 10: find does not follow a symlink it is given, and a hard-linking clone touches every object."""
@@ -221,6 +224,8 @@ class Steps(unittest.TestCase):
     def test_a_lost_snapshot_variable_stops_the_run(self):
         self.step("codex exec --sandbox read-only -c", code=1 if SHELL.endswith("zsh") else 127, ANSWER="{}")
         self.assertFalse(os.path.exists(os.path.join(self.temp, "asked")))
+        for marker in ("--base <base>", "--uncommitted", "record --snapshot"):
+            self.step(marker, code=1 if SHELL.endswith("zsh") else 127)
 
 
 if __name__ == "__main__":

@@ -86,6 +86,9 @@ file kept elsewhere. Otherwise set it to CHANGES REQUESTED for an evidenced P1 o
 FIXED, and to LGTM when there is none.
 
 """
+# The commits themselves are judged, as git-hooks/pre-push does: no replacement, graft or cache of their parents.
+HISTORY = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull}
+GIT = ("git", "-c", "core.commitGraph=false", "-c", "advice.graftFileDeprecated=false")
 # Whatever the repository's settings hide is shown, and a path is a name, not a pattern.
 DIFF = "git --literal-pathspecs diff --ignore-submodules=none --no-ext-diff --no-textconv"
 STATUS = "git --literal-pathspecs status --short --untracked-files=all"
@@ -174,12 +177,12 @@ def read(path: str) -> str | None:
 
 
 def git(repo: str, *args: str) -> str:
-    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run([*GIT, "-C", repo, *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
 def answers(repo: str, *args: str, env: dict | None = None) -> tuple[bool, str]:
     """A git command whose exit status 0 or 1 is its answer; any other (a bad name, a broken repository) stops us."""
-    result = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=env)
+    result = subprocess.run([*GIT, "-C", repo, *args], capture_output=True, text=True, env=env)
     if result.returncode not in (0, 1):
         raise Refused(f"git {' '.join(args)}: {result.stderr.strip()}")
     return result.returncode == 0, result.stdout.strip()
@@ -440,7 +443,17 @@ def in_full(db: sqlite3.Connection, item: dict) -> str:
 
 # The steps
 
-def copied(snapshot: str, paths: list[str]) -> str:
+def content(path: str) -> bytes | str | None:
+    """What is at path: a file's bytes, where a link points; None for anything else, or nothing."""
+    if os.path.islink(path):
+        return os.readlink(path)
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as handle:
+        return handle.read()
+
+
+def copied(repo: str, snapshot: str, paths: list[str]) -> str:
     """The untracked files step 2 copied into the snapshot, those under some paths only if any are given. Asked of the
     clone, git would leave out any that the clone's own ignore rules name. Each is a JSON string: a name can hold a line
     break, which must not become a line of the prompt."""
@@ -449,9 +462,12 @@ def copied(snapshot: str, paths: list[str]) -> str:
             names = [os.fsdecode(name) for name in handle.read().split(b"\0") if name]
     except FileNotFoundError:
         raise Refused("step 2 has not copied the uncommitted work (untracked.list)") from None
-    under = [os.path.normpath(path) for path in paths]
+    for name in names:
+        if content(os.path.join(repo, name)) != content(os.path.join(snapshot, "repo", name)):
+            raise Refused(f"{json.dumps(name)} changed while it was copied: start again with a fresh snapshot")
+    under = [(os.path.normpath(path), path.endswith("/")) for path in paths]
     return ", ".join(json.dumps(name) for name in names if not under or any(
-        path in (".", name) or name.startswith(path + "/") for path in under))
+        path == "." or name.startswith(path + "/") or (name == path and not folder) for path, folder in under))
 
 
 def claim(snapshot: str) -> TextIO:
@@ -471,7 +487,9 @@ def cmd_begin(args: argparse.Namespace) -> int:
     where, earlier, said, db = clone, NO_EARLIER, "a review no merge can rely on; nothing is registered", None
     if args.uncommitted:
         if os.path.isdir(clone):
-            how = f"`{DIFF} HEAD{only}`, and these untracked files, as JSON strings: {copied(snapshot, args.only) or 'none'}"
+            how = f"`{DIFF} HEAD{only}`, and these untracked files, as JSON strings: {copied(args.repo, snapshot, args.only) or 'none'}"
+        elif answers(args.repo, "rev-parse", "--verify", "--quiet", "HEAD")[0]:
+            raise Refused(f"{snapshot} holds no clone: step 2 has not finished there")
         else:  # a repository with no commit, reviewed in place
             where = os.path.realpath(args.repo)
             how = (f"`{STATUS}{only}`, `{DIFF} --cached{only}`, `{DIFF}{only}`, and each untracked file the first one"
@@ -491,7 +509,7 @@ def cmd_begin(args: argparse.Namespace) -> int:
                           f" merge: merge {args.base} into the branch first")
         base = bases[0]
         # Codex is to run this in the clone, under the same settings: one that breaks it stops the round here.
-        diff = subprocess.run(["git", "-C", clone, *DIFF.split()[1:], "--raw", "--patch", f"{base}...{head}", "--",
+        diff = subprocess.run([*GIT, "-C", clone, *DIFF.split()[1:], "--raw", "--patch", f"{base}...{head}", "--",
                                *args.only], capture_output=True, text=True, errors="replace", check=True).stdout
         if re.search(r"^:(160000|[0-9]+ 160000) ", diff, re.M):
             raise Refused("the branch changes a submodule, and the snapshot does not hold a submodule's commits: a"
@@ -677,7 +695,7 @@ def main(argv: list[str] | None = None) -> int:
     names = ("begin", "record", "raise", "reject", "check", "show")
     begin, record, raised, reject, check, show = (steps.add_parser(name) for name in names)
     for step in (begin, record):
-        step.add_argument("--snapshot", required=True, help="the review's snapshot folder")
+        step.add_argument("--snapshot", required=True, type=said, help="the review's snapshot folder")
     scope = begin.add_mutually_exclusive_group(required=True)
     scope.add_argument("--uncommitted", action="store_true", help="the work not committed yet; nothing is registered")
     begin.add_argument("--only", nargs="+", default=[], metavar="PATH", help="these paths; nothing is registered")
@@ -700,7 +718,7 @@ def main(argv: list[str] | None = None) -> int:
     for step in (check, show):
         step.add_argument("--rev", default="HEAD")
     args = parser.parse_args(argv)
-    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"  # judge the commits themselves, which is what gets pushed
+    os.environ.update(HISTORY)
     try:
         return {"begin": cmd_begin, "record": cmd_record, "raise": cmd_raise, "reject": cmd_reject, "check": cmd_check,
                 "show": cmd_show}[args.step](args)
