@@ -36,7 +36,7 @@ works it out from the rounds (`standing`):
   that answers for REV is the newest that reviewed REV itself, or what REV is but for merges of BASE that git makes on
   its own, with no hand in them (`covered`).
 - A round FOLLOWS the newest earlier one that counts, on an older commit of the branch, with the same start and the same
-  bar: it reads only what changed since, and is asked only about the fixes. With none to follow, it reads the whole
+  bar (so not across a merge of BASE): it reads only what changed since, and is asked only about the fixes. With none to follow, it reads the whole
   branch. So the rounds behind the one that answers for REV (`chain`) have between them read all that would merge.
 - A round RAISES a finding by reporting it as P1 or P2, or by marking an earlier one NOT FIXED. An answer that is not
   wholly in the schema's shape, or a run that ended without one, raises one more, UNREAD: something in it may have been
@@ -49,7 +49,7 @@ BASE without conflict. It answers for the moment it runs: merge at once, and the
 
 What a session cannot decide alone needs --job, a job on the task board that the user has answered: to leave a finding
 Codex places in security, auth or data-loss; to leave or reject one that Codex raised again after it was settled; to
-sort one that was asked; and to begin a round after one that closed none of its fixes, or after ROUNDS of them.
+sort one that was asked; and to begin a round after one that counts and closed none of its fixes, or after ROUNDS of them.
 
 It resists honest mistakes, rounds run side by side, interrupted steps and answers off the schema. It is not
 tamper-proof against a process that rewrites the record or the snapshot on purpose, and a rewritten history (an amend,
@@ -507,13 +507,17 @@ def in_full(db: sqlite3.Connection, item: dict) -> str:
     return "\n".join(lines)
 
 
-def answer(repo: str, job: int) -> str:
-    """What the user answered in a job of the task board, which checks that the words are theirs."""
+def job_state(repo: str, job: int) -> dict:
+    """The kind of a job of the task board, and what the user answered; the board checks that the words are theirs."""
     run = subprocess.run([sys.executable, "-I", BOARD, "job-state", str(job), "--json"], cwd=repo, capture_output=True,
                          text=True)
     if run.returncode:
         raise Refused(f"job #{job}: {(run.stderr or run.stdout).strip()}")
-    said = json.loads(run.stdout)["answer"]
+    return json.loads(run.stdout)
+
+
+def answer(repo: str, job: int) -> str:
+    said = job_state(repo, job)["answer"]
     if not said or said == "decline":
         raise Refused(f"job #{job}: the user has " + ("declined it" if said else "not answered it"))
     return f"#{job}: {said}"
@@ -625,7 +629,7 @@ def cmd_begin(args: argparse.Namespace) -> int:
             if not bar:
                 raise Refused("write the bar first, and give it with --bar: what the change must do and keep true, and what"
                               " is out of scope")
-            follows = next((entry for entry in reversed(rounds) if entry["bar"] == bar and entry["head"] != head
+            follows = next((entry for entry in reversed(rounds) if entry["bar"] == bar and entry["base"] == base and entry["head"] != head
                             and not why_not(args.repo, entry, target)), None)
             found = standing(db, rounds, chain(db, follows))
             job = may_begin(db, args, rounds, found)
@@ -764,12 +768,14 @@ def cmd_sort(args: argparse.Namespace) -> int:
     needs = (f"it waits for the user's answer in job #{asked[0]}" if asked else
              "Codex raised it again after it was settled" if again and args.how in ("leave", "reject") else
              f"its area is {found['area'] or 'not given'}" if args.how == "leave" and found["area"] != "other" else "")
-    if needs and args.how != "ask":
+    if needs:
         if args.job is None or asked and args.job not in asked:
             raise Refused(f"F{args.finding}: {needs}, so this takes the user's answer: --job")
         reason += f" ({answer(args.repo, args.job)})"
-    if args.how in ("leave", "ask"):
+    if args.how == "leave":
         is_issue(args.repo, args.issue)
+    if args.how == "ask" and job_state(args.repo, args.issue)["answer"]:
+        raise Refused(f"job #{args.issue} is already answered: file one that asks about F{args.finding}")
     db.executemany("insert into sorting (finding, raised_by, recorded, how, reason, breaks, issue, job)"
                    " values (?, ?, ?, ?, ?, ?, ?, ?)",
                    [(args.finding, number, now(), args.how, reason, breaks, args.issue, needs and args.job or None)

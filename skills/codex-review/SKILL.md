@@ -133,7 +133,7 @@ What `begin` does, once for each snapshot: for another scope, or after an interr
 
 - **It writes `request.txt`, the fixed part of the prompt:** the commands that show the change, with options for what a repository's own settings could hide; the bar; the contract of step 3; each finding sorted as a fix and not fixed yet, with its evidence, to be given a status; and each one already left or rejected, with the reason, not to be reported again.
 - **The first round reads the whole branch; a later one reads only what changed** since the last round that counts, and judges the fixes. It reads the whole branch again when the base was merged in since, or the bar changed.
-- **It refuses a round that should not start:** one before every finding is sorted (step 5), one after a round that closed none of its fixes, and an eleventh. For the last two the user decides (step 6).
+- **It refuses a round that should not start:** one before every finding is sorted (step 5), one after a round that counts and closed none of its fixes, and an eleventh. For the last two the user decides (step 6).
 - **With `--base` and no `--only`, it registers the round (`R3`)** in the repository's record (step 4b). From then on no merge passes until the round has a result, so a run that finds something and is interrupted before step 4b is not forgotten.
 - **It notes the repository's refs and the time,** for step 4. It comes last, so that step 4 lists only what was written while Codex ran. The clone has `--no-hardlinks` for the same reason: a hard link updates the change time of the repository's own object files, so a review beginning now would show up in step 4 of one already running.
 
@@ -256,7 +256,7 @@ python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record -
 **`UNREAD` is a finding that says an answer has to be read,** because something in it may have been lost. `record` raises it when the answer is not wholly in the schema's shape, when it gives a status to a finding it was not asked about, when its verdict is `INCOMPLETE` (Codex could not read all of the change, because its diff command failed, say), and when the run ended without one. Codex is never asked about it. Read the whole of it with `show --round R3`, and put on record each blocking finding there that `record` did not print:
 
 ```bash
-python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> raise --round R3 --severity P1 --area other --title "<what is wrong>" --evidence "<what shows it>" --fix "<the smallest fix>"
+python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> raise --round R3 --severity P1 --area <security, auth, data-loss or other> --title "<what is wrong>" --evidence "<what shows it>" --fix "<the smallest fix>"
 ```
 
 Only then reject `UNREAD` (step 5), saying what you found, or that the log is gone and a new round reviewed the same diff.
@@ -326,13 +326,13 @@ Then report, in one message:
 
 ## Merging without the user's go
 
-Only in a project whose `develop` holds `.agent-merge.json`, with the branch pushed and its review finished:
+Only in a project whose `develop` holds `.agent-merge.json`, with `develop` checked out in one of its checkouts, the branch pushed and its review finished:
 
 ```bash
 python3 -I ~/.claude/skills/codex-review/merge.py --repo <repository> --branch <branch> --issue <N>
 ```
 
-It checks every condition and stops at the first that fails; its docstring lists them, and the two settings a project gives. `--dry-run` checks all of them and merges nothing. Where it says the merge takes the user's go, file a job to approve it (`task-board`, `ask --kind approve`), and pass `--job <N>` once they have. The project opts in through a merge the user approves.
+It checks every condition and stops at the first that fails; its docstring lists them, and the two settings a project gives. `--dry-run` checks all of them and merges nothing. Where it says the merge takes the user's go, file a job to approve it (`task-board`, `ask --kind approve --holds-up <N>`), and pass `--job <N>` once they have. The project opts in through a merge the user approves.
 
 ## Honesty rules
 

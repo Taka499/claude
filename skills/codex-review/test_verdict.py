@@ -36,7 +36,8 @@ cat notes.txt
 BOARD = """import json, os, sys
 answers = json.load(open(os.path.join(os.path.dirname(__file__), "answers.json")))
 if sys.argv[2] not in answers: sys.exit("is not a job")
-print(json.dumps({"answer": answers[sys.argv[2]]}))
+kind, _, said = (answers[sys.argv[2]] or "").rpartition(":")  # "decide:approve" is a choice with that name
+print(json.dumps({"kind": kind or ("approve" if said in ("approve", "decline") else "decide"), "answer": said or None}))
 """
 GH = """#!/bin/sh
 [ "$3" -lt 900 ] || { echo "no issue $3" >&2; exit 1; }
@@ -1013,9 +1014,10 @@ class Sorting(Case):
 
     def test_a_round_settles_nothing_that_waits_for_the_user(self):
         """R2 is told of F1 while the user is asked, and calls it fixed. The user then wants it fixed: R2 did not judge it."""
-        self.jobs(j7="B", j8=None)
+        self.jobs(j7=None)
         self.review(P1)
         self.sort("R1", "F1", "ask", "--issue", "7")
+        self.jobs(j7="B", j8=None)
         self.commit("more")
         self.finish(self.begin_only(), message(F1="FIXED"))
         self.sort("R1", "F1", "fix", "--breaks", "correctness", "--job", "7")
@@ -1026,10 +1028,19 @@ class Sorting(Case):
         self.sort("R1", "F1", "ask", "--issue", "8")
         self.check(1, "F1 [P1] a bug (R1): waits for the user, #8")
 
+    def test_another_question_does_not_replace_the_one_that_waits(self):
+        """Codex round 1 of plan 0047: asked again in a job answered long ago."""
+        self.jobs(j7=None, j8="A")
+        self.review(P1)
+        self.sort("R1", "F1", "ask", "--issue", "7")
+        self.sort("R1", "F1", "ask", "--issue", "8", code=1, text="waits for the user's answer in job #7")
+        self.review(P1)
+        self.sort("R2", "F2", "ask", "--issue", "8", code=1, text="job #8 is already answered")
+
     def test_an_issue_must_exist(self):
         self.review(P1)
-        for how in ("leave", "ask"):
-            self.sort("R1", "F1", how, "--issue", "901", code=1, text="issue #901: no issue 901")
+        self.sort("R1", "F1", "leave", "--issue", "901", code=1, text="issue #901: no issue 901")
+        self.sort("R1", "F1", "ask", "--issue", "12", code=1, text="job #12: is not a job")
 
     def test_a_settled_finding_raised_again_is_not_settled_alone(self):
         self.jobs(j7="A")
@@ -1089,6 +1100,17 @@ class Following(Case):
         self.check(1, "would change what it did not see")
         self.commit("and more")
         self.begin_only(text="(the whole branch)")
+
+    def test_a_base_merged_in_starts_again_with_the_whole_branch(self):
+        """Codex round 1 of plan 0047: develop changed f, the branch merged that and changed it back. From R1's commit on
+        nothing changed in f, and before it neither."""
+        self.on("develop", "f is old", f="old")
+        self.merge("develop")
+        self.review(LGTM)
+        self.on("develop", "f is new", f="new")
+        self.merge("develop")
+        self.commit("f is old again", f="old")
+        self.begin_only(text=f"from {self.git('rev-parse', 'develop')[:12]} (the whole branch)")
 
     def test_what_a_round_cannot_follow(self):
         """One that does not count, one on this very commit, one judged by another bar, one with no result."""

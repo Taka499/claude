@@ -13,9 +13,9 @@ from test_verdict import ENV, HERE, LGTM, P1, finding, message
 # Answers from $STATE: the repository's visibility, and what blocks the issue.
 GH = """#!/bin/sh
 case "$1 $2" in
-  "repo view") cat "$STATE/visibility";;
+  "repo view") [ "$3" = "$ORIGIN" ] && echo "o/r $(cat "$STATE/visibility")";;
   "issue view") exit 0;;
-  "api --paginate") [ "$3" = "repos/{owner}/{repo}/issues/79/dependencies/blocked_by" ] && cat "$STATE/blocked";;
+  "api --paginate") [ "$3" = "repos/o/r/issues/79/dependencies/blocked_by" ] && cat "$STATE/blocked";;
   *) exit 1;;
 esac
 """
@@ -30,7 +30,7 @@ class Merging(test_verdict.Case):
         self.env["STATE"] = self.temp
         self.write(self.temp, "visibility", "PRIVATE\n")
         self.write(self.temp, "blocked", "")
-        self.origin = os.path.join(self.temp, "origin.git")
+        self.env["ORIGIN"] = self.origin = os.path.join(self.temp, "origin.git")
         subprocess.run(["git", "init", "-q", "--bare", self.origin], env=ENV, check=True)
         self.git("remote", "add", "origin", self.origin)
         self.opt_in({"verify": ["sh", "-c", "test -f work.txt && test -f theirs.txt"], "ask": ["billing/", "one.cfg"]})
@@ -45,7 +45,10 @@ class Merging(test_verdict.Case):
     def push(self) -> None:
         self.git("push", "-q", "origin", "develop", "feat")
 
-    def merge_it(self, code: int, text: str, *more: str, branch: str = "feat") -> str:
+    def merge_it(self, code: int, text: str, *more: str, branch: str = "feat", on: str = "develop") -> str:
+        """With the main checkout on develop for the while."""
+        was = self.git("branch", "--show-current")
+        self.git("switch", "-q", on)
         before = self.git("rev-parse", "develop")
         run = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(self.tool), "merge.py"), "--repo", self.repo,
                               "--branch", branch, "--issue", "79", *more], env=self.env, capture_output=True, text=True)
@@ -55,6 +58,7 @@ class Merging(test_verdict.Case):
         self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
         if code == 1:
             self.assertEqual(self.git("rev-parse", "develop"), before)
+        self.git("switch", "-q", was)
         return run.stdout
 
     def ready(self) -> None:
@@ -84,11 +88,26 @@ class Merging(test_verdict.Case):
         self.assertTrue(os.path.exists(os.path.join(self.repo, "work.txt")))
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_develop_has_to_be_checked_out(self):
+        self.ready()
+        self.merge_it(1, "no checkout has develop", on="feat")
+
     def test_work_in_the_way_stops_it(self):
         self.ready()
         self.git("switch", "-q", "develop")
         self.write(self.repo, "work.txt", "someone's own")
         self.merge_it(1, "would be overwritten")
+
+    def test_a_branch_in_conflict(self):
+        self.on("develop", "theirs", **{"work.txt": "2"})
+        self.ready()
+        self.merge_it(1, "feat conflicts with develop")
+
+    def test_nothing_of_the_branch_runs_before_the_review_is_finished(self):
+        self.opt_in({"verify": ["sh", "-c", 'touch "$STATE/ran"'], "ask": []})
+        self.push()
+        self.merge_it(1, "the review is not finished")
+        self.assertFalse(os.path.exists(os.path.join(self.temp, "ran")))
 
     def test_a_review_not_finished(self):
         self.push()
@@ -130,7 +149,7 @@ class Merging(test_verdict.Case):
         self.merge_it(1, "is a protected branch", branch="develop")
 
     def test_what_takes_the_users_go(self):
-        self.jobs(j7="approve", j8="A", j9=None)
+        self.jobs(j7="approve", j8="A", j9="decline", j10=None, j11="decide:approve")
         for path in (".claude/settings.json", "app/.env.local", "CLAUDE.md", "sub/CLAUDE.md", ".agent-merge.json",
                      "x/secrets/a", "billing/a.py", "one.cfg"):
             with self.subTest(path):
@@ -138,11 +157,15 @@ class Merging(test_verdict.Case):
                 os.makedirs(os.path.dirname(os.path.join(self.repo, path)), exist_ok=True)
                 self.commit("risky", **{path: "{}", "work.txt": "2"})
                 self.git("push", "-q", "-f", "origin", "develop", "feat")
-                self.merge_it(1, f"it takes the user's go, in a job to approve it (--job): it changes {path}")
-        self.merge_it(1, "that is not an approval", "--job", "8")
-        self.merge_it(1, "has not answered it", "--job", "9")
+                self.merge_it(1, f"it takes the user's go: it changes {path}. File a job")
         self.review(LGTM)
-        self.merge_it(0, "with the user's go in job #7: approve", "--job", "7")
+        self.write(self.temp, "blocked", "8 closed which?\n9 closed declined\n10 open not answered\n11 closed which way?\n")
+        for job, said in (("8", "a job to decide, answered A"), ("9", "a job to approve, answered decline"),
+                          ("10", "answered None"), ("11", "a job to decide, answered approve"), ("7", "a job to approve, answered approve, and has to hold up that issue")):
+            self.merge_it(1, f"Job #{job} is not the user's approval of #79: it is ", "--job", job)
+            self.merge_it(1, said, "--job", job)
+        self.write(self.temp, "blocked", "7 closed merge it?\n")
+        self.merge_it(0, "with the user's go in job #7", "--job", "7")
 
     def test_what_only_looks_like_it_needs_no_go(self):
         os.makedirs(os.path.join(self.repo, "docs/billing"))
@@ -161,6 +184,40 @@ class Merging(test_verdict.Case):
         self.push()
         self.merge_it(1, "it changes .claude/hook.py")
 
+    def test_a_merge_that_carries_a_change_into_a_guarded_place(self):
+        """Codex round 1 of plan 0047: develop moved the file there, and the branch changed it where it was."""
+        text = "long enough to count as the same file when it moves\n" * 9
+        self.git("switch", "-q", "develop")
+        self.commit("a file", **{"a.py": text})
+        self.git("switch", "-q", "feat")
+        self.merge("develop")
+        self.commit("changed", **{"a.py": text + "more\n"})
+        self.git("switch", "-q", "develop")
+        os.makedirs(os.path.join(self.repo, "billing"))
+        self.git("mv", "a.py", "billing/a.py")
+        self.commit("moved")
+        self.git("switch", "-q", "feat")
+        self.ready()
+        self.merge_it(1, "it changes billing/a.py")
+
+    def test_a_job_filed_while_verify_runs(self):
+        self.opt_in({"verify": ["sh", "-c", 'echo "80 open a question" > "$STATE/blocked"'], "ask": []})
+        self.ready()
+        self.merge_it(1, "waits for #80")
+
+    def test_a_branch_that_moves_while_verify_runs(self):
+        self.opt_in({"verify": ["sh", "-c", 'cd "$REPO" && git push -q -f origin feat~1:feat'], "ask": []})
+        self.env["REPO"] = self.repo
+        self.ready()
+        self.merge_it(1, "feat is")
+
+    def test_a_branch_that_changes_the_gate_itself(self):
+        self.opt_in({"verify": ["sh", "tools/verify.sh"], "ask": []})
+        os.makedirs(os.path.join(self.repo, "tools"))
+        self.commit("an easier gate", **{"tools/verify.sh": "true"})
+        self.ready()
+        self.merge_it(1, "it changes tools/verify.sh")
+
     def test_a_public_repository_publishes(self):
         self.ready()
         self.write(self.temp, "visibility", "PUBLIC\n")
@@ -168,7 +225,7 @@ class Merging(test_verdict.Case):
 
     def test_an_open_job_holds_it(self):
         self.ready()
-        self.write(self.temp, "blocked", "#80 which of two?\n")
+        self.write(self.temp, "blocked", "7 closed done\n80 open which of two?\n")
         self.merge_it(1, "#79 waits for #80 which of two?")
 
     def test_verify_judges_the_merged_result(self):
