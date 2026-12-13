@@ -57,11 +57,12 @@ order, and stops at the first that fails:
 1. `.agent-merge.json` is on `develop`. A branch cannot opt in or loosen its own gate.
 2. `develop` is checked out, and it and the branch are the same here and on origin.
 3. Nothing takes the user's go: the repository is private; the branch touches no harness, permission, hook, CI or
-   secrets path, nor one the project lists, nor a file its gate names; judged on what the merge changes.
-   Otherwise the user's approval stands in, in a job that holds up the branch's issue (D2).
+   secrets path, nor one the project lists, nor a file its gate names or its gate's runner reads (`Makefile`, say); judged on what the merge changes.
+   Otherwise the user's approval stands in, in a job that holds up the branch's issue and names its commit (D2).
 4. No open issue blocks the branch's issue, a job for the user included.
 5. `check` passes.
-6. The project's own gate passes on the merge commit itself, made in a checkout of its own.
+6. The project's own gate passes on the merge commit itself, made in a checkout of its own. Nothing
+   of the branch runs before this, a hook included.
 7. 2 to 5 still hold once the gate is done.
 
 Then `develop` moves to that very commit, so what was tested is what lands, and is pushed. The release to `main` is never
@@ -106,6 +107,15 @@ HELD. Sorted before anything was fixed:
 - **Rejected:** F3, a round that does not count shows no lack of progress. F4, a finding settled while a round ran was
   not disputed by it.
 - **Left:** F10, a retry after a failed push: #86.
+
+Codex round 2, on `3939d84`, reading only what changed since: F2 and F5 fixed; F1, F6, F7, F8 and F9 not wholly; two new.
+
+- **Fixed, each shown by a failing test first, all in `merge.py`:** F6, an approval names the commit; F8, the file a
+  runner reads is guarded, and `./x` is `x`; F9, the checkout is still on `develop` at the last moment, and `develop` is
+  at the tested commit before the push; F12, no hook of the branch runs before the checks, since the merge commit is made
+  without a checkout.
+- **Rejected:** what was left of F1 (a record no released version could have made) and of F7 (a separate push URL set on
+  purpose). F13, a job for a closed issue: an issue stays open until its branch merges.
 
 ## Verification
 
