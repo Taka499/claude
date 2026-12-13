@@ -224,6 +224,7 @@ class WhatARoundSays(Case):
             "a verdict that is a list": json.dumps(dict(good, verdict=["LGTM"])),
             "findings not a list": json.dumps(dict(good, findings={})),
             "an unknown severity": message(finding("CRITICAL")),
+            "an unknown area": message(finding("P3", area="speed")),
             "a finding missing its fix": message({"severity": "P1", "area": "other", "title": "t", "evidence": "e"}),
             "a finding that numbers itself": message(dict(finding("P3"), id="F1")),
             "a field that is not text": message(dict(finding("P3"), title=["t"])),
@@ -1009,6 +1010,21 @@ class Sorting(Case):
         self.jobs(j7="B")
         self.sort("R1", "F1", "reject", "--job", "7")
         self.check(0, "rejected, seen (#7: B)")
+
+    def test_a_round_settles_nothing_that_waits_for_the_user(self):
+        """R2 is told of F1 while the user is asked, and calls it fixed. The user then wants it fixed: R2 did not judge it."""
+        self.jobs(j7="B", j8=None)
+        self.review(P1)
+        self.sort("R1", "F1", "ask", "--issue", "7")
+        self.commit("more")
+        self.finish(self.begin_only(), message(F1="FIXED"))
+        self.sort("R1", "F1", "fix", "--breaks", "correctness", "--job", "7")
+        self.check(1, "F1 [P1] a bug (R1): to fix")
+        self.commit("the fix")
+        self.finish(self.begin_only(), message(F1="FIXED"))
+        self.check(0)
+        self.sort("R1", "F1", "ask", "--issue", "8")
+        self.check(1, "F1 [P1] a bug (R1): waits for the user, #8")
 
     def test_an_issue_must_exist(self):
         self.review(P1)

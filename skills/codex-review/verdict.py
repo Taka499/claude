@@ -405,17 +405,13 @@ def rounds_of(db: sqlite3.Connection | None, repo: str, base: str, rev: str) -> 
 
 
 def chain(db: sqlite3.Connection, entry: sqlite3.Row | None) -> list[sqlite3.Row]:
-    """A round, the one it follows, and so on back to one that read the whole branch."""
+    """A round, the one it follows, and so on back to one that read the whole branch. When the first counts, all do: a
+    round follows only one that counts, with the same base, and what was recorded of it does not change."""
     behind = []
     while entry:
         behind.append(entry)
         entry = db.execute(ROUND + " where id = ?", (entry["follows"],)).fetchone()
     return behind
-
-
-def unreliable(db: sqlite3.Connection, repo: str, entry: sqlite3.Row, base: str) -> str:
-    """Why a round, or one behind it, does not count for a merge into base; empty when all do."""
-    return next((f"round R{one['id']}: {reason}" for one in chain(db, entry) if (reason := why_not(repo, one, base))), "")
 
 
 def standing(db: sqlite3.Connection | None, rounds: list[sqlite3.Row], behind: list[sqlite3.Row]) -> list[dict]:
@@ -454,15 +450,15 @@ def answers_for(repo: str, rounds: list[sqlite3.Row], base: str, rev: str) -> sq
     return own[-1] if own else None
 
 
-def relied_on(db: sqlite3.Connection | None, repo: str, rounds: list[sqlite3.Row], base: str, rev: str) -> tuple[sqlite3.Row | None, str]:
+def relied_on(repo: str, rounds: list[sqlite3.Row], base: str, rev: str) -> tuple[sqlite3.Row | None, str]:
     """The round whose word on rev is taken; or none, and why, the reason empty when no round reviewed rev."""
     for entry in rounds:
         if entry["recorded"] is None:
             return None, (f"round R{entry['id']} has begun and has no result: {entry['snapshot']}. Record it; if it was"
                           " interrupted, with --not-held and --no-answer")
     last = answers_for(repo, rounds, base, rev)
-    reason = unreliable(db, repo, last, base) if last else ""
-    return (None, reason) if reason else (last, "")
+    reason = last and why_not(repo, last, base)
+    return (None, f"round R{last['id']}: {reason}") if reason else (last, "")
 
 
 def covered(repo: str, base: str, rev: str) -> list[str]:
@@ -630,8 +626,7 @@ def cmd_begin(args: argparse.Namespace) -> int:
                 raise Refused("write the bar first, and give it with --bar: what the change must do and keep true, and what"
                               " is out of scope")
             follows = next((entry for entry in reversed(rounds) if entry["bar"] == bar and entry["head"] != head
-                            and is_ancestor(args.repo, entry["head"], head)
-                            and not unreliable(db, args.repo, entry, target)), None)
+                            and not why_not(args.repo, entry, target)), None)
             found = standing(db, rounds, chain(db, follows))
             job = may_begin(db, args, rounds, found)
             if follows:
@@ -705,9 +700,6 @@ def cmd_record(args: argparse.Namespace) -> int:
     if last and not as_begun(os.path.join(snapshot, "repo"), entry["head"]):
         trouble.append("the snapshot is gone, or not as it was when the round began")
     told = dict(db.execute("select finding, settled from offered where round = ?", (entry["id"],)).fetchall())
-    for finding, (state, _) in list(result["statuses"].items()):
-        if told.get(finding) and state != "NOT FIXED":
-            del result["statuses"][finding]  # it agrees that a settled one is settled
     for finding in sorted(set(result["statuses"]) - set(told)):
         trouble.append(f"it gives a status to F{finding}, which it was not asked about")
         del result["statuses"][finding]
@@ -791,7 +783,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     base, rev = commit(args.repo, args.base), commit(args.repo, args.rev)
     db = open_record(args.repo)
     rounds = rounds_of(db, args.repo, base, rev)
-    last, reason = relied_on(db, args.repo, rounds, base, rev)
+    last, reason = relied_on(args.repo, rounds, base, rev)
     if reason:
         raise Refused(reason)
     if last is None:
@@ -827,7 +819,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         reason = why_not(args.repo, entry, base)
         print(f"R{entry['id']} {entry['begun']} on {entry['head'][:12]}: {entry['verdict'] or 'no verdict'}"
               f"{'; cannot be relied on: ' + reason if reason else ''}")
-    last, reason = relied_on(db, args.repo, rounds, base, rev)
+    last, reason = relied_on(args.repo, rounds, base, rev)
     print(f"R{last['id']} answers for {rev[:12]}" if last else
           f"no round answers for {rev[:12]}: {reason or 'none reviewed it'}")
     for item in standing(db, rounds, chain(db, last) if last else []):
