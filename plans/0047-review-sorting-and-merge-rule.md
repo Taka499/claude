@@ -55,12 +55,14 @@ that the words are the user's; a project without a board stops there, and the us
 order, and stops at the first that fails:
 
 1. `.agent-merge.json` is on `develop`. A branch cannot opt in or loosen its own gate.
-2. `develop` and the branch are the same here and on origin.
+2. `develop` is checked out, and it and the branch are the same here and on origin.
 3. Nothing takes the user's go: the repository is private; the branch touches no harness, permission, hook, CI or
-   secrets path, nor one the project lists. Otherwise the user's approval in a job stands in (D2).
+   secrets path, nor one the project lists, nor a file its gate names; judged on what the merge changes.
+   Otherwise the user's approval stands in, in a job that holds up the branch's issue (D2).
 4. No open issue blocks the branch's issue, a job for the user included.
 5. `check` passes.
 6. The project's own gate passes on the merge commit itself, made in a checkout of its own.
+7. 2 to 5 still hold once the gate is done.
 
 Then `develop` moves to that very commit, so what was tested is what lands, and is pushed. The release to `main` is never
 done here. One additive bullet in `CLAUDE.md` § Git Operations says so; a project that does not opt in keeps today's
@@ -88,6 +90,22 @@ rule. gkms-contest-ai keeps its own merge script, which can call `check`.
    bugs, reverts, waiting time.
 
 This branch is reviewed under its own rule: the bar is the Design above.
+
+## Review
+
+Codex round 1 (2026-12-14), on `dc2c467`, the whole branch, judged by a bar of seven points: eleven findings; SANDBOX
+HELD. Sorted before anything was fixed:
+
+- **Fixed, each first shown by a failing test or in the code:**
+  - F1 (P1): a round could follow one from before a merge of the base, and a change undone across that merge was then in
+    no round's diff. A round now follows only one with the same start.
+  - F2: asking again, in a job answered long ago, replaced the question that waited.
+  - F5 to F9, all in `merge.py`: guarded paths are judged on the merge result too; an approval has to hold up this
+    issue; the repository asked about is the one pushed to, and the board is `develop`'s; a file the gate names is
+    guarded; the conditions are checked again after the gate.
+- **Rejected:** F3, a round that does not count shows no lack of progress. F4, a finding settled while a round ran was
+  not disputed by it.
+- **Left:** F10, a retry after a failed push: #86.
 
 ## Verification
 
