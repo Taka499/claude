@@ -5,7 +5,7 @@
   "required": ["earlier", "findings", "verdict"],
   "properties": {
     "earlier": {
-      "description": "One entry for each earlier finding the prompt lists, by its number there. Empty when it lists none.",
+      "description": "One entry for each earlier finding the prompt lists, by its number there, and for no other. One left out stays open. Empty when the prompt lists none.",
       "type": "array",
       "items": {
         "type": "object",

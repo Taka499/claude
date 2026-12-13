@@ -112,7 +112,8 @@ class Case(unittest.TestCase):
 
     def finish(self, snapshot: str, last: str | None, *how: str, code: int = 0, text: str = "",
                sandbox: str | None = "yes") -> str:
-        for name, content in (("review.txt", CODEX_LOG), ("last.txt", last), ("sandbox.txt", sandbox)):
+        for name, content in (("review.txt", CODEX_LOG), ("last.txt", last), ("sandbox.txt", sandbox),
+                              ("written.txt", "")):
             if content is not None:
                 self.write(snapshot, name, content)
         return self.expect(code, text, "record", "--snapshot", snapshot, *(how or ("--held",)))
@@ -143,13 +144,14 @@ class WhatARoundSays(Case):
 
     def test_a_branch_with_no_round(self):
         self.check(3, "no Codex round reviewed HEAD")
-        self.state("no rounds")
+        self.state("none answers for")
         self.reject("R1", "F1", code=1)
         self.check(3)  # a refused step leaves no half-made record
 
     def test_lgtm_passes_and_names_the_commits_to_merge(self):
         self.review(LGTM)
-        self.check(0, f"{self.git('rev-parse', 'feat')} may merge into {self.inherited}")
+        tip = self.git("rev-parse", "feat")
+        self.check(0, f"round R1, on {tip[:12]}: LGTM; nothing open. {tip} may merge into {self.inherited}")
 
     def test_the_verdict_comes_from_the_final_message_not_the_log(self):
         """The log holds a command's output that imitates an LGTM message."""
@@ -190,6 +192,15 @@ class WhatARoundSays(Case):
                 unread = re.findall(r"\[UNREAD\] the answer of round (R\d+) is off its contract, so read it whole: .*: open",
                                     self.verdict("show", "--base", "develop").stdout)
                 self.assertEqual(unread, [f"R{n}" for n in range(2, number + 1)])
+
+    def test_a_readable_blocker_of_a_malformed_entry_is_raised(self):
+        """Codex round 6: rejecting UNREAD as read left nothing on record of the P1 in it."""
+        bare = {"severity": "P1", "title": "no evidence given"}
+        self.review(message(bare, dict(finding("P2", "extra"), note="x"), {"severity": ["P1"]}))
+        self.reject("R1", "F3", "read it: the two above are all of it")
+        self.review(LGTM)
+        self.check(1, "F1 [P1] no evidence given (R1): open")
+        self.check(1, "F2 [P2] extra (R1): open")
 
     def test_an_unread_answer_is_closed_by_reading_it_not_by_codex(self):
         self.review(json.dumps(OFF))
@@ -345,7 +356,7 @@ class HowARoundEnded(Case):
         snapshot = self.begin()
         self.check(1, f"R2 has begun and has no result: {os.path.realpath(snapshot)}")
         self.state("R2")
-        self.state("does not count: it has no result yet")
+        self.state("cannot be relied on: it has no result yet")
         self.finish(snapshot, P1)
         self.check(1, "F1 [P1]")
 
@@ -376,6 +387,8 @@ class HowARoundEnded(Case):
         self.write(snapshot, "last.txt", LGTM)
         self.write(snapshot, "sandbox.txt", "yes")
         self.expect(1, "did not say it held", "record", "--snapshot", snapshot, "--held")  # no log, so no header
+        self.write(snapshot, "review.txt", CODEX_LOG)
+        self.expect(1, "has not listed what was written", "record", "--snapshot", snapshot, "--held")
 
     def test_a_ref_that_moved_must_be_named(self):
         """Codex rounds 4 and 5: a ref that moved during the run, and a check of it that can fail unseen."""
@@ -392,7 +405,7 @@ class HowARoundEnded(Case):
         self.git("branch", "-D", "new")
         self.finish(snapshot, LGTM, code=1, text="began: refs/heads/new")
         os.remove(os.path.join(snapshot, "refs.txt"))
-        self.finish(snapshot, LGTM, code=1, text="refs/heads/feat")
+        self.finish(snapshot, LGTM, code=1, text="has not listed what was written")
 
     def test_a_snapshot_changed_during_the_run(self):
         for change in ("commit", "file"):
@@ -425,13 +438,19 @@ class WhatStaysOpen(Case):
         self.check(0)
 
     def test_a_fix_undone_after_its_review(self):
-        """Codex round 5: fixed at B, undone at C. C itself must be reviewed."""
+        """Codex rounds 5 and 6: fixed at B, undone at C. C is reviewed, and asked about F1 again."""
         self.review(P1)
         self.commit("B, the fix")
         self.review(message(F1="FIXED"))
-        self.check(0)
+        self.check(0, "F1 [P1] a bug (R1): fixed")
         self.commit("C, which undoes it")
         self.check(3)
+        self.assertIn("F1: no status, so it stays open", self.review(LGTM))
+        self.check(1, "F1 [P1] a bug (R1): open")
+        self.review(message(F1="NOT FIXED"))
+        self.check(1, "F1 [P1] a bug (R1, R4): open")
+        self.review(message(F1="FIXED"))
+        self.check(0)
 
     def test_rounds_side_by_side(self):
         """Codex rounds 4 and 5: whichever is recorded first, neither hides nor closes what the other found."""
@@ -451,7 +470,7 @@ class WhatStaysOpen(Case):
         a, b = self.begin(), self.begin()
         self.finish(a, message(F1="NOT FIXED"))
         self.finish(b, message(F1="FIXED"))
-        self.check(1, "F1 [P1] a bug (R2)")
+        self.check(1, "F1 [P1] a bug (R2): open")
         self.review(message(F1="FIXED"))
         self.check(0)
 
@@ -463,11 +482,8 @@ class WhatStaysOpen(Case):
         c = self.begin()
         with open(os.path.join(c, "request.txt")) as handle:
             self.assertEqual(handle.read().count("F1 [P1]"), 1)
-        self.reject("R2", "F1")
-        self.check(1, "no result")
         self.finish(c, message(F1="FIXED"))
-        self.state("F1 [P1] a bug (R3): fixed")
-        self.check(0)
+        self.check(0, "F1 [P1] a bug (R1, R2, R3): fixed")
 
     def test_a_round_that_does_not_count_closes_nothing(self):
         """Codex round 4 and the security review: not held, off the schema, against another base, or a partial one."""
@@ -526,16 +542,16 @@ class WhatStaysOpen(Case):
         self.review(message(finding("P1", "bug A")))
         self.review(message(finding("P1", "bug B"), F1="FIXED"))
         self.check(1, "F2 [P1] bug B")
-        self.review(message(F2="FIXED"))
+        self.review(message(F1="FIXED", F2="FIXED"))
         self.check(0)
 
-    def test_a_finding_fixed_or_rejected_is_not_asked_about_again(self):
+    def test_every_finding_not_rejected_is_asked_about_every_time(self):
         self.review(message(finding("P1", "one"), finding("P3", "two"), finding("P2", "three"), finding("P2", "four")))
         self.reject("R1", "F3")
         self.review(message(F1="FIXED", F4="NOT FIXED"))
         snapshot = self.begin()
         with open(os.path.join(snapshot, "request.txt")) as handle:
-            self.assertEqual(re.findall(r"^F\d+.*$", handle.read(), re.M), ["F4 [P2] four"])
+            self.assertEqual(re.findall(r"^F\d+.*$", handle.read(), re.M), ["F1 [P1] one", "F4 [P2] four"])
 
     def test_of_two_statuses_for_one_finding_not_fixed_is_kept(self):
         for states in (("FIXED", "NOT FIXED"), ("NOT FIXED", "FIXED")):
@@ -545,28 +561,42 @@ class WhatStaysOpen(Case):
                 self.review(json.dumps({"earlier": [{"id": "F1", "status": s} for s in states], "findings": [],
                                         "verdict": "LGTM"}))
                 self.check(1, "F1 has two statuses")
-                self.state("F1 [P1] a bug (R2): open")
+                self.state("F1 [P1] a bug (R1, R2): open")
 
 
 class Rejections(Case):
 
-    def test_a_rejection_is_of_one_raise(self):
+    def test_a_rejection_is_of_every_raise_so_far(self):
         self.review(P1)
         self.review(message(F1="NOT FIXED"))
-        self.reject("R1", "F1", "reason for round 1")
-        self.check(1, "F1 [P1] a bug (R2)")
+        self.reject("R1", "F1", "reason for round 1", code=1, text="R2 is the newest round that raised F1")
         self.reject("R2", "F1", "reason for round 2")
-        self.check(0, "rejected: reason for round 2")
+        self.check(0, "F1 [P1] a bug (R1, R2): rejected, reason for round 2")
+        self.review(LGTM)
+        self.check(0)
+        self.review(json.dumps({"earlier": [], "findings": [finding("P1", "the same bug, found anew")],
+                                "verdict": "CHANGES REQUESTED"}))
+        self.check(1, "F2 [P1] the same bug, found anew (R4): open")
+
+    def test_a_round_still_running_when_a_finding_is_rejected_can_raise_it_again(self):
+        self.review(P1)
+        a, b = self.begin(), self.begin()
+        self.finish(b, message(F1="NOT FIXED"))
+        self.reject("R3", "F1")
+        self.finish(a, message(F1="NOT FIXED"))
+        self.check(1, "F1 [P1] a bug (R2): open")
+        self.reject("R2", "F1", "again")
+        self.check(0)
 
     def test_what_cannot_be_rejected(self):
         self.review(message(finding("P1"), finding("P3")))
-        for round_, finding_, reason, text in (("R1", "F2", "a nit", "did not raise"), ("R1", "F9", "x", "did not raise"),
-                                               ("R2", "F1", "x", "R1 did"), ("R1", "F1", "  ", "needs its reason"),
-                                               ("R1", "F1", "\x1b", "needs its reason")):
+        for round_, finding_, reason, text in (("R1", "F2", "a nit", "not a blocking"), ("R1", "F9", "x", "not a blocking"),
+                                               ("R2", "F1", "x", "R1 is the newest"), ("R1", "F1", "  ", "its reason"),
+                                               ("R1", "F1", "\x1b", "its reason")):
             with self.subTest(text, finding=finding_):
                 self.reject(round_, finding_, reason, code=1, text=text)
         self.reject("R1", "F1")
-        self.reject("R1", "F1", "another", code=1)
+        self.reject("R1", "F1", "another", code=1, text="already rejected")
 
 
 class TheRecord(Case):
@@ -606,10 +636,43 @@ class TheRecord(Case):
 
         at_once("begin", "--base", "develop")
         for snapshot in snapshots:
-            for name, content in (("review.txt", CODEX_LOG), ("last.txt", P1), ("sandbox.txt", "yes")):
+            for name, content in (("review.txt", CODEX_LOG), ("last.txt", P1), ("sandbox.txt", "yes"),
+                                  ("written.txt", "")):
                 self.write(snapshot, name, content)
         at_once("record", "--held")
         self.assertEqual(self.verdict("check", "--base", "develop").stderr.count("[P1]"), 6)
+
+    def test_a_step_reads_one_state_of_the_record(self):
+        """Codex round 6: between two reads of check, one session began a round and another rejected the last finding,
+        so check saw the rejection without the round. Here the first read waits for both."""
+        self.review(P1)
+        snapshot = self.clone()
+        script = """
+import runpy, subprocess, sys
+verdict = runpy.run_path(sys.argv[1])
+rounds_of = verdict["rounds_of"]
+def then_others_write(*args):
+    rounds = rounds_of(*args)
+    for step in (["begin", "--snapshot", sys.argv[3], "--base", "develop"],
+                 ["reject", "--round", "R1", "--finding", "F1", "--reason", "x"]):
+        others.append(subprocess.Popen([sys.executable, "-I", sys.argv[1], "--repo", sys.argv[2], *step]))
+    for other in others:
+        try:
+            other.wait(3)
+        except subprocess.TimeoutExpired:
+            pass  # it waits for our read to end, as it should
+    return rounds
+others = []
+verdict["cmd_check"].__globals__["rounds_of"] = then_others_write
+code = verdict["main"](["--repo", sys.argv[2], "check", "--base", "develop"])
+for other in others:
+    other.wait(60)
+sys.exit(code)
+"""
+        result = subprocess.run([sys.executable, "-c", script, VERDICT, self.repo, snapshot], env=ENV,
+                                capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("F1 [P1] a bug (R1): open", result.stderr)
 
     def test_a_damaged_or_newer_record_stops_every_step(self):
         self.review(LGTM)
@@ -628,8 +691,8 @@ class TheRecord(Case):
     def test_show(self):
         self.review(P1, "--not-held", "a stray commit")
         self.reject("R1", "F1")
-        self.state("does not count: its sandbox was not shown to hold: a stray commit")
-        self.state("F1 [P1] a bug (R1): rejected: intended")
+        self.state("cannot be relied on: its sandbox was not shown to hold: a stray commit")
+        self.state("F1 [P1] a bug (R1): rejected, intended")
         self.expect(0, '"evidence": "e"', "show", "--round", "R1")
         self.expect(0, "OpenAI Codex v0.172.0", "show", "--round", "R1")
         self.expect(1, "no result of a round R9", "show", "--round", "R9")
