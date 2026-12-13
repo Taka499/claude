@@ -288,6 +288,9 @@ def parse(last: str) -> dict:
                 trouble.append(f"an entry of {key} is not in the schema's shape: {str(item)[:60]}")
                 if key == "findings" and isinstance(item, dict) and item.get("severity") in SEVERITIES:
                     findings.append((item["severity"], *(printable(str(item.get(f, ""))) for f in TEXTS)))
+                elif key == "earlier" and isinstance(item, dict) and item.get("status") == "NOT FIXED" \
+                        and re.fullmatch(f"F{NUMBER}", str(item.get("id"))):
+                    statuses[int(item["id"][1:])] = ("NOT FIXED", printable(str(item.get("note", ""))))
             elif key == "findings":
                 if item["severity"] in SEVERITIES:
                     findings.append((item["severity"], *(printable(item[f]) for f in TEXTS)))
@@ -399,7 +402,8 @@ def line(item: dict) -> str:
     """Where a finding stands, and every round that a rejection of it must name."""
     rejected = item["state"] == "rejected"
     by = ", ".join(f"R{number}" for number in item["rejected" if rejected else "raised"])
-    more = f"; on another branch R{item['raised'][-1]} raised it again" if rejected and item["raised"] else ""
+    more = "; raised again on another branch, by " + ", ".join(f"R{number}" for number in item["raised"]) \
+        if rejected and item["raised"] else ""
     return f"  {item['label']} ({by}): {item['state']}" + (f", {item['reason']}" if rejected else "") + more
 
 

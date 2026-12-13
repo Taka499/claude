@@ -85,14 +85,18 @@ sha=$(git -C <repository> rev-parse --verify HEAD) ||
 GIT_ADVICE=0 git clone -q --no-hardlinks --revision="$sha" <repository> "$snapshot/repo" || exit 1
 ```
 
-For uncommitted work, carry it over, binary changes and untracked files included. `git apply` is all-or-nothing, so a failure leaves the snapshot as it was; with `--index`, a file that was added despite `.gitignore` still shows in the snapshot's `git diff HEAD`. The options on `git diff` keep your own diff settings out of the patch:
+For uncommitted work, carry it over, binary changes and untracked files included. `git apply` is all-or-nothing, so a failure leaves the snapshot as it was; with `--index`, a file that was added despite `.gitignore` still shows in the snapshot's `git diff HEAD`. The options keep your own git settings out of the patch, and `cmp` stops on any that still changed it:
 
 ```bash
 git -C <repository> diff --ignore-submodules=none --raw HEAD > "$snapshot/changed.txt" || exit 1
 ! grep -qE '^:(160000|[0-9]+ 160000) ' "$snapshot/changed.txt" ||
   { echo "a submodule changed, and git apply does not carry that: commit it, and review the branch"; exit 1; }
-git -C <repository> diff --binary --default-prefix --no-ext-diff --no-textconv HEAD > "$snapshot/uncommitted.patch" || exit 1
-git -C "$snapshot/repo" apply --index --allow-empty "$snapshot/uncommitted.patch" || exit 1
+patch() { git -C "$1" diff --binary --full-index -U3 --no-color --default-prefix --no-ext-diff --no-textconv HEAD; }
+patch <repository> > "$snapshot/uncommitted.patch" || exit 1
+git -C "$snapshot/repo" apply --index --whitespace=nowarn --allow-empty "$snapshot/uncommitted.patch" || exit 1
+patch "$snapshot/repo" > "$snapshot/applied.patch" || exit 1
+cmp "$snapshot/uncommitted.patch" "$snapshot/applied.patch" ||
+  { echo "the snapshot does not hold the same change: some git setting altered it"; exit 1; }
 git -C <repository> ls-files -z --others --exclude-standard > "$snapshot/untracked.list" || exit 1
 tar -C <repository> --null -T "$snapshot/untracked.list" -cf "$snapshot/untracked.tar" || exit 1
 tar -C "$snapshot/repo" -xf "$snapshot/untracked.tar" || exit 1

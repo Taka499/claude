@@ -689,11 +689,12 @@ class WhatStaysOpen(Case):
         self.review(P1)
         self.git("switch", "-q", "-c", "other")
         self.commit("more")
-        running = self.begin("other")
+        running = self.begin("other"), self.begin("other")
         self.git("switch", "-q", "feat")
         self.reject("R1", "F1", "intended")
-        self.finish(running, message(F1="NOT FIXED"))
-        self.state("F1 [P1] a bug (R1): rejected, intended; on another branch R2 raised it again")
+        for snapshot in running:
+            self.finish(snapshot, message(F1="NOT FIXED"))
+        self.state("F1 [P1] a bug (R1): rejected, intended; raised again on another branch, by R2, R3")
 
     def test_a_blank_note_settles_nothing(self):
         """Codex round 10: FIXED with an empty note closed a finding; the contract asks what settles it."""
@@ -701,6 +702,9 @@ class WhatStaysOpen(Case):
         self.review(json.dumps({"earlier": [{"id": "F1", "status": "FIXED", "note": " "}], "findings": [],
                                 "verdict": "LGTM"}))
         self.check(1, "round R2: inconclusive: an entry of earlier is not in the schema's shape")
+        self.review(json.dumps({"earlier": [{"id": "F1", "status": "NOT FIXED", "note": " "}], "findings": [],
+                                "verdict": "CHANGES REQUESTED"}))
+        self.state("F1 [P1] a bug (R1, R3): open")  # round 11: but what it says is still open stays said
 
     def test_of_two_statuses_for_one_finding_not_fixed_is_kept(self):
         for states in (("FIXED", "NOT FIXED"), ("NOT FIXED", "FIXED")):

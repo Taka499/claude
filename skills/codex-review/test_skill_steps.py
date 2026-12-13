@@ -118,18 +118,43 @@ class Steps(unittest.TestCase):
     def test_uncommitted_work_under_any_diff_setting_and_force_added(self):
         """Codex round 10: diff.noprefix made git apply strip a real folder, and a staged file that .gitignore names
         reached the snapshot where neither git diff HEAD nor git status shows it."""
+        with open(os.path.join(self.repo, "edited.txt"), "w") as handle:
+            handle.write("1\n2\n3\n4\n5\n")
+        subprocess.run(["git", "-C", self.repo, "add", "edited.txt"], env=self.env, check=True)
         self.commit("one")
+        with open(os.path.join(self.repo, "edited.txt"), "w") as handle:
+            handle.write("1\n2\nthree\n4\n5\n")
         for name in ("sub/a.txt", ".gitignore", "kept.log"):
             os.makedirs(os.path.dirname(os.path.join(self.repo, name)), exist_ok=True)
             with open(os.path.join(self.repo, name), "w") as handle:
                 handle.write("*.log\n")
         subprocess.run(["git", "-C", self.repo, "add", "-f", "."], env=self.env, check=True)
-        subprocess.run(["git", "-C", self.repo, "config", "diff.noprefix", "true"], env=self.env, check=True)
+        for setting, value in (("diff.noprefix", "true"), ("diff.context", "0"), ("color.ui", "always")):
+            subprocess.run(["git", "-C", self.repo, "config", setting, value], env=self.env, check=True)
         snapshot = self.step("git clone -q --no-hardlinks").strip()
         self.step("uncommitted.patch", snapshot=snapshot)
         shown = subprocess.run(["git", "-C", os.path.join(snapshot, "repo"), "diff", "--name-only", "HEAD"],
                                env=self.env, capture_output=True, text=True, check=True).stdout.split()
-        self.assertEqual(shown, [".gitignore", "kept.log", "sub/a.txt"])
+        self.assertEqual(shown, [".gitignore", "edited.txt", "kept.log", "sub/a.txt"])
+
+    def test_a_snapshot_that_differs_from_the_work_stops(self):
+        """Codex round 11: git apply can be set to rewrite whitespace. Whatever bends the copy, it is compared."""
+        self.commit("one")
+        with open(os.path.join(self.repo, "a.txt"), "w") as handle:
+            handle.write("ends in a space \n")
+        subprocess.run(["git", "-C", self.repo, "add", "a.txt"], env=self.env, check=True)
+        with open(os.path.join(self.temp, "settings"), "w") as handle:
+            handle.write("[apply]\n\twhitespace = fix\n")
+        snapshot = self.step("git clone -q --no-hardlinks").strip()
+        self.step("uncommitted.patch", snapshot=snapshot, GIT_CONFIG_GLOBAL=handle.name)
+        with open(os.path.join(snapshot, "repo", "a.txt")) as copy:
+            self.assertEqual(copy.read(), "ends in a space \n")
+        snapshot = self.step("git clone -q --no-hardlinks").strip()
+        with open(os.path.join(snapshot, "repo", ".git", "info", "attributes"), "w") as handle:
+            handle.write("*.txt text eol=lf ident\n")
+        with open(os.path.join(self.repo, "a.txt"), "w") as handle:
+            handle.write("$Id: kept as it is $\n")
+        self.assertIn("does not hold the same change", self.step("uncommitted.patch", code=1, snapshot=snapshot))
 
     def test_the_steps_work_through_a_symlink_and_list_no_other_review(self):
         """Codex round 10: find does not follow a symlink it is given, and a hard-linking clone touches every object."""
