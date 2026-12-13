@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -44,18 +45,19 @@ def message(*findings: dict, verdict: str | None = None, **statuses: str) -> str
 
 LGTM = message()
 P1 = message(finding("P1"))
+OFF = dict(json.loads(LGTM), note="a field the schema does not have")
 
 
 class Case(unittest.TestCase):
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.clock = 1_700_000_000
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = temp.name
         self.fresh_repo()
 
     def fresh_repo(self) -> None:
-        self.repo = tempfile.mkdtemp(dir=self.temp.name)
+        self.repo = tempfile.mkdtemp(dir=self.temp)
         subprocess.run(["git", "init", "-q", "-b", "develop", self.repo], env=ENV, check=True)
         self.inherited = self.commit("on develop")
         self.git("switch", "-q", "-c", "feat")
@@ -65,428 +67,552 @@ class Case(unittest.TestCase):
         return subprocess.run(["git", "-C", repo or self.repo, *args], env=ENV, capture_output=True, text=True,
                               check=True).stdout.strip()
 
-    def commit(self, text: str) -> str:
+    def commit(self, text: str, **files: str) -> str:
+        for name, content in files.items():
+            with open(os.path.join(self.repo, name), "w") as handle:
+                handle.write(content)
+            self.git("add", name)
         self.git("commit", "-q", "--allow-empty", "-m", text)
         return self.git("rev-parse", "HEAD")
+
+    def on(self, branch: str, *commits: str, **files: str) -> None:
+        """Commits made on another branch, which starts at develop if it is new; then back to feat."""
+        new = not self.git("branch", "--list", branch)
+        self.git("switch", "-q", *(("-c", branch, "develop") if new else (branch,)))
+        for text in commits:
+            self.commit(text, **files)
+        self.git("switch", "-q", "feat")
+
+    def merge(self, branch: str) -> None:
+        self.git("merge", "-q", "--no-edit", branch)
 
     def verdict(self, step: str, *args: str, repo: str | None = None) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, "-I", VERDICT, "--repo", repo or self.repo, step, *args],
                               env=ENV, capture_output=True, text=True, timeout=60, check=False)
 
-    def snapshot(self, last: str | None, held: str | None = "yes", head: str = "HEAD", base: str = "develop",
-                 dirty: bool = False, diff: str = "`git diff {base}...HEAD`", log: bool = True) -> str:
-        """A snapshot folder as /codex-review steps 2 to 4 leave it. Each ends a second after the one before."""
-        snapshot = tempfile.mkdtemp(dir=self.temp.name)
-        clone = os.path.join(snapshot, "repo")
-        head, base = self.git("rev-parse", head), self.git("rev-parse", base)
-        subprocess.run(["git", "clone", "-q", self.repo, clone], env=ENV, check=True)
-        self.git("checkout", "-q", "--detach", head, repo=clone)
-        files = {"base.txt": base + "\n", "prompt.txt": f"Run {diff.format(base=base)} to see it.", "last.txt": last,
-                 "held.txt": held, "review.txt": CODEX_LOG if log else None}
-        if dirty:
-            files["repo/uncommitted.txt"] = "a fix only in the working tree\n"
-        self.clock += 1
-        for name, text in files.items():
-            if text is not None:
-                with open(os.path.join(snapshot, name), "w") as handle:
-                    handle.write(text)
-                os.utime(os.path.join(snapshot, name), (self.clock, self.clock))
-        return snapshot
-
-    def save(self, snapshot: str) -> str:
-        result = self.verdict("record", "--snapshot", snapshot)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return result.stdout
-
-    def record(self, last: str | None, **how) -> str:
-        return self.save(self.snapshot(last, **how))
-
-    def answer(self, round_: str, finding_: str, *how: str, code: int = 0, text: str = "") -> None:
-        self.expect(code, text, "answer", "--base", "develop", "--round", round_, "--finding", finding_, *how)
-
-    def expect(self, code: int, text: str, *step: str) -> None:
+    def expect(self, code: int, text: str, *step: str) -> str:
         result = self.verdict(*step)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         self.assertIn(text, result.stdout + result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+        return result.stdout
+
+    # A review, as /codex-review steps 2 to 4 run it
+
+    def clone(self, head: str = "HEAD") -> str:
+        snapshot = tempfile.mkdtemp(dir=self.temp)
+        subprocess.run(["git", "clone", "-q", self.repo, os.path.join(snapshot, "repo")], env=ENV, check=True)
+        self.git("checkout", "-q", "--detach", self.git("rev-parse", head), repo=os.path.join(snapshot, "repo"))
+        return snapshot
+
+    def begin(self, head: str = "HEAD", base: str = "develop") -> str:
+        snapshot = self.clone(head)
+        self.expect(0, "began round", "begin", "--snapshot", snapshot, "--base", base)
+        return snapshot
+
+    def finish(self, snapshot: str, last: str | None, *how: str, code: int = 0, text: str = "",
+               sandbox: str | None = "yes") -> str:
+        for name, content in (("review.txt", CODEX_LOG), ("last.txt", last), ("sandbox.txt", sandbox)):
+            if content is not None:
+                self.write(snapshot, name, content)
+        return self.expect(code, text, "record", "--snapshot", snapshot, *(how or ("--held",)))
+
+    def write(self, snapshot: str, name: str, content: str) -> None:
+        with open(os.path.join(snapshot, name), "w") as handle:
+            handle.write(content)
+
+    def review(self, last: str | None, *how: str, head: str = "HEAD", base: str = "develop") -> str:
+        return self.finish(self.begin(head, base), last, *how)
+
+    def reject(self, round_: str, finding_: str, reason: str = "intended", code: int = 0, text: str = "") -> None:
+        self.expect(code, text, "reject", "--round", round_, "--finding", finding_, "--reason", reason)
 
     def check(self, code: int, text: str = "", base: str = "develop") -> None:
         self.expect(code, text, "check", "--base", base)
 
-    def owed(self) -> str:
-        return self.verdict("owed", "--base", "develop").stdout.strip()
+    def state(self, text: str) -> None:
+        self.expect(0, text, "show", "--base", "develop")
 
     def database(self) -> sqlite3.Connection:
         db = sqlite3.connect(os.path.join(self.repo, ".git", "codex-review", "rounds.db"), isolation_level=None)
         self.addCleanup(db.close)
         return db
 
-    def merge_main_with_its_own_commit(self) -> None:
-        """feat contains a commit of main that develop lacks."""
-        self.git("switch", "-q", "-c", "main", "develop")
-        self.commit("only on main")
-        self.git("switch", "-q", "feat")
-        self.git("merge", "-q", "--no-edit", "main")
-
 
 class WhatARoundSays(Case):
 
-    def test_no_round_covers_an_unreviewed_branch(self):
-        self.check(3, "no Codex round")
-        self.answer("R1", "F1", "--rejected", "x", code=3)
-        self.check(3, "no Codex round")  # a refused answer leaves no half-made record
-        self.assertEqual(self.owed(), "none")
+    def test_a_branch_with_no_round(self):
+        self.check(3, "no Codex round reviewed HEAD")
+        self.state("no rounds")
+        self.reject("R1", "F1", code=1)
+        self.check(3)  # a refused step leaves no half-made record
 
-    def test_lgtm_passes_and_counts_later_commits(self):
-        self.assertIn("recorded round R1", self.record(LGTM))
-        self.commit("after")
-        self.check(0, "1 commit(s) since")
+    def test_lgtm_passes_and_names_the_commits_to_merge(self):
+        self.review(LGTM)
+        self.check(0, f"{self.git('rev-parse', 'feat')} may merge into {self.inherited}")
 
     def test_the_verdict_comes_from_the_final_message_not_the_log(self):
         """The log holds a command's output that imitates an LGTM message."""
-        for last in ("I could not finish reading the diff.", None):
-            with self.subTest(last):
-                self.assertIn("INCONCLUSIVE", self.record(last))
-                self.check(1, "not a JSON object")
+        self.review("I could not finish reading the diff.")
+        self.check(1, "not a JSON object")
 
-    def test_a_message_off_the_schema_is_inconclusive(self):
+    def test_an_answer_off_the_schema_does_not_count_and_has_to_be_read(self):
+        """Codex round 5: a blocker in an entry out of shape was lost once a later round passed."""
         good = json.loads(LGTM)
         cases = {
-            "an extra field": json.dumps(dict(good, note="x")),
+            "an extra field": json.dumps(OFF),
             "a missing field": json.dumps({"findings": [], "verdict": "LGTM"}),
             "an unknown verdict": json.dumps(dict(good, verdict="APPROVED")),
             "a verdict that is a list": json.dumps(dict(good, verdict=["LGTM"])),
             "findings not a list": json.dumps(dict(good, findings={})),
             "an unknown severity": message(finding("CRITICAL")),
-            "a finding missing its evidence": message({"severity": "P3", "title": "t", "fix": "f"}),
+            "a finding missing its fix": message({"severity": "P1", "title": "t", "evidence": "e"}),
             "a finding that numbers itself": message(dict(finding("P3"), id="F1")),
             "a field that is not text": message(dict(finding("P3"), title=["t"])),
             "a status for no number": message(F0="FIXED"),
+            "a padded number": message(F01="FIXED"),
             "a status for too large a number": message(F99999999999999999999="FIXED"),
             "an unknown status": message(F1="MAYBE"),
+            "a status with a note": json.dumps(dict(good, earlier=[{"id": "F1", "status": "NOT FIXED", "note": "x"}])),
             "a list, not an object": json.dumps([good]),
             "nested past reading": "[" * 100_000,
             "a repeated key": '{"earlier": [], "findings": [%s], "findings": [], "verdict": "LGTM"}'
                               % json.dumps(finding("P1")),
             "a repeated key in a finding": '{"earlier": [], "findings": [{"severity": "P1", "title": "t",'
                                            ' "evidence": "e", "fix": "f", "severity": "P3"}], "verdict": "LGTM"}',
+            "changes requested with nothing blocking": message(finding("P3"), verdict="CHANGES REQUESTED"),
         }
-        self.record(message(finding("P3")))  # so that F1 exists
-        for name, text in cases.items():
+        self.review(P1)
+        for number, (name, text) in enumerate(cases.items(), 2):
             with self.subTest(name):
-                self.assertIn("INCONCLUSIVE", self.record(text))
-                self.check(1, "inconclusive")
+                self.assertIn("INCONCLUSIVE", self.review(text))
+                self.check(1, f"round R{number}: inconclusive")
+                unread = re.findall(r"\[UNREAD\] the answer of round (R\d+) is off its contract, so read it whole: .*: open",
+                                    self.verdict("show", "--base", "develop").stdout)
+                self.assertEqual(unread, [f"R{n}" for n in range(2, number + 1)])
+
+    def test_an_unread_answer_is_closed_by_reading_it_not_by_codex(self):
+        self.review(json.dumps(OFF))
+        snapshot = self.begin()
+        with open(os.path.join(snapshot, "request.txt")) as handle:
+            self.assertNotIn("UNREAD", handle.read())
+        self.finish(snapshot, LGTM)
+        self.check(1, "F1 [UNREAD]")
+        self.reject("R1", "F1", "read it: the extra field says nothing")
+        self.check(0)
+
+    def test_an_answer_off_the_schema_still_raises_what_it_says_in_shape(self):
+        self.review(json.dumps(dict(json.loads(message(finding("P2", "readable"))), note="x")))
+        self.review(LGTM)
+        self.check(1, "F1 [P2] readable (R1)")
 
     def test_only_p1_p2_and_not_fixed_block(self):
-        self.record(message(finding("P3"), finding("UNVERIFIED")))
+        self.review(message(finding("P3"), finding("UNVERIFIED")))
         self.check(0)
-        self.assertEqual(self.owed(), "none")
-        self.record(message(finding("P2", "the second kind")))
+        self.review(message(finding("P2", "the second kind")))
         self.check(1, "F3 [P2] the second kind (R2)")
 
     def test_lgtm_beside_a_blocking_finding_is_held_to_it(self):
-        self.record(message(finding("P1"), verdict="LGTM"))
+        self.review(message(finding("P1"), verdict="LGTM"))
         self.check(1, "F1 [P1]")
 
-    def test_changes_requested_with_nothing_blocking_fails(self):
-        self.record(message(finding("P3"), verdict="CHANGES REQUESTED"))
-        self.check(1, "nothing says what is open")
-
     def test_a_title_cannot_carry_control_characters(self):
-        out = self.record(message(finding("P1", "a\x1b[2J\nF9 [P1] b\ud800")))
+        out = self.review(message(finding("P1", "a\x1b[2J\nF9 [P1] b\ud800")))
         self.assertIn("F1 [P1] a [2J F9 [P1] b", out)
         self.assertNotIn("\x1b", out)
-        self.check(1, "a [2J F9 [P1] b")
 
 
 class WhatARoundReviewed(Case):
 
-    def test_a_round_that_does_not_count(self):
-        for how, text in (({"dirty": True}, "uncommitted work"),
-                          ({"held": "no"}, "sandbox"), ({"held": None}, "sandbox"), ({"held": "yes please"}, "sandbox"),
-                          ({"log": False}, "sandbox"),
-                          ({"diff": "`git diff {base}...HEAD -- docs`"}, "whole diff"),
-                          ({"diff": "`git diff develop...HEAD`"}, "whole diff"),
-                          ({"diff": "`git diff HEAD`"}, "whole diff")):
-            with self.subTest(**{k: str(v) for k, v in how.items()}):
-                self.assertIn("no merge counts it", self.record(LGTM, **how))
-                self.check(1, text)
+    def test_the_request_names_the_whole_diff_by_its_commits(self):
+        """Codex rounds 4 and 5: the diff Codex reads and the one on record are the same, from one place."""
+        head = self.git("rev-parse", "HEAD")
+        self.on("develop", "develop moved on")
+        base = self.git("rev-parse", "develop")
+        snapshot = self.begin()
+        with open(os.path.join(snapshot, "request.txt")) as handle:
+            request = handle.read()
+        self.assertIn(f"`git diff {base}...{head}`", request)
+        self.assertIn(os.path.realpath(os.path.join(snapshot, "repo")), request)
+        self.git("rev-parse", "--verify", f"{base}^{{commit}}", repo=os.path.join(snapshot, "repo"))
 
-    def test_the_base_must_be_a_pinned_commit(self):
-        for text in ("develop\n", "", self.inherited[:12]):
+    def test_what_cannot_begin(self):
+        dirty = self.clone()
+        self.write(os.path.join(dirty, "repo"), "fix.txt", "only in the working tree")
+        used = self.begin()
+        for snapshot, base, text in ((dirty, "develop", "uncommitted work"), (used, "develop", "already has its round"),
+                                     (self.clone(), "feat", "nothing to review"),
+                                     (self.clone(), "__missing__", "is not a commit"),
+                                     (self.temp + "/none", "develop", "no snapshot folder")):
             with self.subTest(text):
-                snapshot = self.snapshot(LGTM)
-                with open(os.path.join(snapshot, "base.txt"), "w") as handle:
-                    handle.write(text)
-                self.expect(1, "full hash", "record", "--snapshot", snapshot)
+                self.expect(1, text, "begin", "--snapshot", snapshot, f"--base={base}")
+
+    def test_a_commit_made_after_the_review_needs_one(self):
+        """Codex round 5: an LGTM on A let B, which nobody reviewed, merge too."""
+        self.review(LGTM)
+        self.commit("after the review")
+        self.check(3, "the newest of the 1 before it, R1")
+
+    def test_a_merge_of_the_base_that_git_makes_alone_needs_no_review(self):
+        self.commit("ours", ours="1")
+        self.review(LGTM)
+        for n in ("1", "2"):
+            self.on("develop", f"theirs {n}", theirs=n)
+            self.merge("develop")
+        self.check(0)
+        self.git("switch", "-q", "develop")  # merged there, and not yet in the target asked about
+        self.git("switch", "-q", "feat")
+        self.expect(3, "no Codex round", "check", "--base", self.inherited)
+
+    def test_a_merge_with_a_hand_in_it_needs_review(self):
+        self.review(LGTM)
+        self.on("develop", "theirs", theirs="1")
+        self.git("merge", "-q", "--no-commit", "--no-ff", "develop")
+        self.commit("a merge with an edit of its own", theirs="edited")
         self.check(3)
 
-    def test_a_base_codex_did_not_have_is_refused(self):
-        snapshot = self.snapshot(LGTM)
-        with open(os.path.join(snapshot, "base.txt"), "w") as handle:
-            handle.write(self.commit("made after the snapshot"))
-        self.expect(1, "is not a commit", "record", "--snapshot", snapshot)
+    def test_a_resolved_conflict_needs_review(self):
+        self.commit("ours", file="ours")
+        self.review(LGTM)
+        self.on("develop", "theirs", file="theirs")
+        self.check(1, "conflicts with develop")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.merge("develop")
+        self.commit("resolved by hand", file="both")
+        self.check(3)
+
+    def test_a_merge_of_another_branch_needs_review(self):
+        self.review(LGTM)
+        self.on("side", "side work", side="1")
+        self.merge("side")
+        self.check(3)
 
     def test_a_base_the_merge_target_lacks_does_not_count(self):
-        """Codex round 4, F10: local develop holds X and origin/develop does not, so Codex's diff left X out."""
+        """Codex round 4: local develop holds X and origin/develop does not, so Codex's diff left X out."""
         self.git("update-ref", "refs/remotes/origin/develop", "develop")
-        self.git("switch", "-q", "develop")
-        self.commit("X, never reviewed")
-        self.git("switch", "-q", "feat")
-        self.git("merge", "-q", "--no-edit", "develop")
-        self.record(LGTM, base="develop")
+        self.on("develop", "X, never reviewed")
+        self.merge("develop")
+        self.review(LGTM, base="develop")
         self.check(1, "does not contain", base="origin/develop")
         self.check(0, base="develop")
 
-    def test_the_round_nearest_the_tip_counts(self):
-        second = self.commit("round 2 change")
-        self.record(P1, head=second)
-        self.record(LGTM, head="HEAD~1")  # run later, on an older commit
+    def test_a_round_on_an_inherited_commit_neither_covers_nor_blocks(self):
+        self.review(P1)
+        self.git("switch", "-q", "develop")
+        self.merge("feat")
+        self.git("switch", "-q", "-c", "next")
+        self.commit("the next branch's work")
+        self.check(3)
+        self.assertNotIn("F1", self.review(LGTM))
+        self.check(0)
+
+    def test_an_answer_git_does_not_give_stops_the_step(self):
+        self.review(LGTM)
+        self.database().execute("insert into round (begun, snapshot, head, base) values ('t', 's', ?, ?)",
+                                (self.git("rev-parse", "HEAD"), "1" * 40))
+        self.database().execute("insert into result values (2, 't', '', 'LGTM', '', '', '')")
+        self.check(1, "git merge-base --is-ancestor")
+
+    def test_a_revision_that_is_not_a_commit_is_refused(self):
+        self.review(LGTM)
+        for revision in ("__missing__", "--all", ""):
+            with self.subTest(revision):
+                self.expect(1, "is not a commit", "check", f"--base={revision}")
+                self.expect(1, "is not a commit", "check", "--base=develop", f"--rev={revision}")
+
+    def test_unrecorded_reviews_get_the_request_and_no_round(self):
+        """Uncommitted work, some paths, a repository with no commit: the same prompt, and nothing to merge on."""
+        snapshot = self.clone()
+        self.write(os.path.join(snapshot, "repo"), "fix.txt", "only in the working tree")
+        self.expect(0, "nothing is registered", "begin", "--snapshot", snapshot, "--unrecorded", "`git diff HEAD`")
+        with open(os.path.join(snapshot, "request.txt")) as handle:
+            self.assertIn("To see it: `git diff HEAD`.", handle.read())
+        self.finish(snapshot, LGTM, code=1, text="no round was begun")
+        self.check(3)
+        unborn, folder = tempfile.mkdtemp(dir=self.temp), tempfile.mkdtemp(dir=self.temp)
+        subprocess.run(["git", "init", "-q", unborn], env=ENV, check=True)
+        result = self.verdict("begin", "--snapshot", folder, "--unrecorded", "`git diff --cached`", repo=unborn)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(os.path.join(folder, "request.txt")) as handle:
+            self.assertIn(os.path.realpath(unborn), handle.read())
+
+
+class HowARoundEnded(Case):
+
+    def test_a_round_without_a_result_blocks(self):
+        """Codex round 5: a run still going, or interrupted before its record, was invisible beside an older LGTM."""
+        self.review(LGTM)
+        snapshot = self.begin()
+        self.check(1, f"R2 has begun and has no result: {os.path.realpath(snapshot)}")
+        self.state("R2")
+        self.state("does not count: it has no result yet")
+        self.finish(snapshot, P1)
         self.check(1, "F1 [P1]")
 
-    def test_a_round_on_an_inherited_commit_does_not_cover(self):
-        self.record(LGTM, head=self.inherited)
-        self.check(3)
+    def test_a_run_that_gave_no_answer(self):
+        self.review(LGTM)
+        snapshot = self.begin()
+        self.finish(snapshot, None, code=1, text="still running, or ended without an answer")
+        self.finish(snapshot, None, "--held", "--no-answer", text="INCONCLUSIVE")
+        self.check(1, "R2: inconclusive: Codex gave no answer")
+        self.review(LGTM)
+        self.check(0)
 
-    def test_a_round_on_a_branch_merged_in_from_the_side_does_not_count(self):
-        self.record(P1)
-        self.git("switch", "-q", "-c", "side", "develop")
-        self.commit("side 1")
-        side = self.commit("side 2")
-        self.record(LGTM, head=side)
-        self.git("switch", "-q", "feat")
-        self.git("merge", "-q", "--no-edit", "side")
+    def test_an_interrupted_run_whose_snapshot_is_gone(self):
+        snapshot = self.begin()
+        shutil.rmtree(snapshot)
+        self.expect(0, "INCONCLUSIVE", "record", "--snapshot", snapshot, "--not-held", "it was killed", "--no-answer")
+        self.check(1, "was not shown to hold: it was killed")
+
+    def test_a_round_whose_sandbox_was_not_shown_does_not_count(self):
+        self.review(LGTM, "--not-held", "step 4 found a commit I did not make")
+        self.check(1, "not shown to hold: step 4 found a commit")
+
+    def test_held_is_checked_against_step_4(self):
+        for sandbox in ("no", None, "yes please"):
+            with self.subTest(sandbox):
+                self.finish(self.begin(), LGTM, code=1, text="did not say it held", sandbox=sandbox)
+        snapshot = self.begin()
+        self.write(snapshot, "last.txt", LGTM)
+        self.write(snapshot, "sandbox.txt", "yes")
+        self.expect(1, "did not say it held", "record", "--snapshot", snapshot, "--held")  # no log, so no header
+
+    def test_a_ref_that_moved_must_be_named(self):
+        """Codex rounds 4 and 5: a ref that moved during the run, and a check of it that can fail unseen."""
+        self.on("other", "before")
+        snapshot = self.begin()
+        self.on("other", "another session's commit")
+        self.git("branch", "new")
+        self.finish(snapshot, LGTM, code=1, text="moved since the round began: refs/heads/new, refs/heads/other")
+        self.finish(snapshot, LGTM, "--held", "--moved-ref", "refs/heads/other", code=1, text="began: refs/heads/new")
+        self.check(1, "no result")
+        self.finish(snapshot, LGTM, "--held", "--moved-ref", "refs/heads/other", "--moved-ref", "refs/heads/new")
+        self.check(0)
+        snapshot = self.begin()
+        self.git("branch", "-D", "new")
+        self.finish(snapshot, LGTM, code=1, text="began: refs/heads/new")
+        os.remove(os.path.join(snapshot, "refs.txt"))
+        self.finish(snapshot, LGTM, code=1, text="refs/heads/feat")
+
+    def test_a_snapshot_changed_during_the_run(self):
+        for change in ("commit", "file"):
+            with self.subTest(change):
+                snapshot = self.begin()
+                clone = os.path.join(snapshot, "repo")
+                if change == "commit":
+                    self.git("commit", "-q", "--allow-empty", "-m", "x", repo=clone)
+                else:
+                    self.write(clone, "new.txt", "x")
+                self.finish(snapshot, LGTM)
+                self.check(1, "not as it was when the round began")
+
+    def test_recording_twice(self):
+        snapshot = self.begin()
+        self.finish(snapshot, P1)
+        self.finish(snapshot, P1, text="already recorded")
+        self.finish(snapshot, LGTM, code=1, text="with another answer")
         self.check(1, "F1 [P1]")
-
-    def test_a_side_branch_pass_does_not_cover_the_branch_it_was_merged_into(self):
-        self.git("switch", "-q", "-c", "side", "develop")
-        self.record(LGTM, head=self.commit("side 1"))
-        self.git("switch", "-q", "feat")
-        self.git("merge", "-q", "--no-edit", "side")
-        self.check(3)
-
-    def test_a_base_that_is_not_a_commit_is_refused(self):
-        self.record(LGTM)
-        for base in ("__missing__", "--all", ""):
-            with self.subTest(base):
-                self.expect(1, "is not a commit", "check", f"--base={base}")
 
 
 class WhatStaysOpen(Case):
 
-    # The wrong passes of Codex round 4 and the security review after it.
-
-    def test_an_older_run_recorded_after_a_newer_one(self):
-        """F11: run A found a P1, run B on the same commit passed, and B was recorded first."""
-        a, b = self.snapshot(P1), self.snapshot(LGTM)
-        self.save(b)
-        self.check(0)
-        self.save(a)
+    def test_silence_closes_nothing(self):
+        self.review(P1)
+        self.commit("a fix, says its message")
+        self.assertIn("F1: no status, so it stays open", self.review(LGTM))
         self.check(1, "F1 [P1]")
+        self.review(message(F1="FIXED DIFFERENTLY"))
+        self.check(0)
+
+    def test_a_fix_undone_after_its_review(self):
+        """Codex round 5: fixed at B, undone at C. C itself must be reviewed."""
+        self.review(P1)
+        self.commit("B, the fix")
+        self.review(message(F1="FIXED"))
+        self.check(0)
+        self.commit("C, which undoes it")
+        self.check(3)
+
+    def test_rounds_side_by_side(self):
+        """Codex rounds 4 and 5: whichever is recorded first, neither hides nor closes what the other found."""
+        for order in ((0, 1), (1, 0)):
+            for other in (LGTM, message(F1="FIXED")):
+                with self.subTest(order=order, other=other):
+                    self.fresh_repo()
+                    snapshots = [self.begin(), self.begin()]
+                    for n in order:
+                        self.finish(snapshots[n], (P1, other)[n])
+                    self.assertEqual(self.verdict("check", "--base", "develop").returncode, 1)
+                    self.state("F1 [P1] a bug (R1): open" if order == (0, 1) or other == LGTM else "a bug (R1): open")
+
+    def test_a_status_closes_only_the_raise_it_was_asked_about(self):
+        """F1 is raised again side by side: the round that had not seen that cannot close it."""
+        self.review(P1)
+        a, b = self.begin(), self.begin()
+        self.finish(a, message(F1="NOT FIXED"))
+        self.finish(b, message(F1="FIXED"))
+        self.check(1, "F1 [P1] a bug (R2)")
+        self.review(message(F1="FIXED"))
+        self.check(0)
+
+    def test_a_finding_raised_twice_side_by_side_is_asked_about_once_and_closed_as_a_whole(self):
+        self.review(P1)
+        a, b = self.begin(), self.begin()
+        self.finish(a, message(F1="NOT FIXED"))
+        self.finish(b, message(F1="NOT FIXED"))
+        c = self.begin()
+        with open(os.path.join(c, "request.txt")) as handle:
+            self.assertEqual(handle.read().count("F1 [P1]"), 1)
+        self.reject("R2", "F1")
+        self.check(1, "no result")
+        self.finish(c, message(F1="FIXED"))
+        self.state("F1 [P1] a bug (R3): fixed")
+        self.check(0)
 
     def test_a_round_that_does_not_count_closes_nothing(self):
-        """F12, and the security review: a partial review between two whole ones, or any other that cannot count."""
-        self.commit("more work")
-        for how in ({"dirty": True}, {"held": "no"}, {"base": "HEAD~1"}, {"base": "main"},
-                    {"diff": "`git diff {base}...HEAD -- docs`"}):
-            for between in (LGTM, message(F1="FIXED")):
-                with self.subTest(between=between, **{k: str(v) for k, v in how.items()}):
-                    self.fresh_repo()
-                    self.merge_main_with_its_own_commit()
-                    self.record(P1)
-                    self.record(between, **how)
-                    self.record(LGTM)
-                    self.check(1, "F1 [P1]")
+        """Codex round 4 and the security review: not held, off the schema, against another base, or a partial one."""
+        self.on("main", "only on main")
+        fixed = message(F1="FIXED")
+        for name, last, how, base in (("not held", fixed, ("--not-held", "x"), "develop"),
+                                      ("off the schema", json.dumps(dict(json.loads(fixed), note="x")), (), "develop"),
+                                      ("contradictory", message(F1="FIXED", verdict="CHANGES REQUESTED"), (), "develop"),
+                                      ("another base", fixed, (), "main")):
+            with self.subTest(name):
+                self.fresh_repo()
+                self.on("main", "only on main")
+                self.merge("main")
+                self.review(P1)
+                self.review(last, *how, base=base)
+                self.assertIn("F1: no status", self.review(LGTM))
+                self.check(1, "F1 [P1] a bug (R1)")
+        with self.subTest("partial"):
+            self.fresh_repo()
+            self.review(P1)
+            self.commit("more work")
+            self.review(LGTM, base="HEAD~1")
+            self.check(1, "does not contain")
+            self.assertIn("F1: no status", self.review(LGTM))
+            self.check(1, "F1 [P1]")
 
-    def test_an_inconclusive_round_closes_nothing_but_raises_what_it_found(self):
-        self.record(P1)
-        self.record(json.dumps(dict(json.loads(message(finding("P2"), F1="FIXED")), note="x")))
-        self.record(LGTM)
+    def test_a_side_branch_brings_its_open_findings(self):
+        """Codex round 5: merged in from the side, its P1 dropped out of sight."""
+        self.git("switch", "-q", "-c", "side", "develop")
+        self.commit("side work")
+        self.review(P1)
+        self.git("switch", "-q", "feat")
+        self.merge("side")
+        self.review(LGTM)
         self.check(1, "F1 [P1]")
-        self.check(1, "F2 [P2]")
-
-    def test_two_findings_never_share_a_number(self):
-        """F13: each round's finding is a row of its own, so one FIXED closes one."""
-        self.record(message(finding("P1", "bug A")))
-        self.record(message(finding("P1", "bug B"), F1="FIXED"))
-        self.record(message(F1="FIXED"))
-        self.check(1, "F2 [P1] bug B")
-        self.record(message(F2="FIXED"))
+        self.review(message(F1="FIXED"))
         self.check(0)
 
-    def test_silence_closes_nothing(self):
-        self.record(P1)
-        self.record(LGTM)
-        self.check(1, "F1 [P1]")
-        self.record(message(F1="FIXED DIFFERENTLY"))
-        self.check(0)
-
-    def test_a_fixed_finding_marked_not_fixed_later_is_open_again(self):
-        self.record(P1)
-        self.record(message(F1="FIXED"))
-        self.record(message(F1="NOT FIXED"))
-        self.record(LGTM)
-        self.check(1, "F1 [P1] a bug (R3)")
-
-    def test_a_nit_or_a_rejected_finding_marked_not_fixed_is_open(self):
-        self.record(message(finding("P1"), finding("P3")))
-        self.answer("R1", "F1", "--rejected", "intended")
-        self.check(0)
-        self.record(message(F1="NOT FIXED", F2="NOT FIXED"))
-        self.check(1, "F1 [P1] a bug (R2)")
-        self.check(1, "F2 [P3] a bug (R2)")
-
-    def test_a_later_run_on_an_older_commit_does_not_close_a_finding_on_a_newer_one(self):
-        second = self.commit("round 2 change")
-        self.record(P1, head=second)
-        self.save(self.snapshot(message(F1="FIXED"), head="HEAD~1"))
-        self.check(1, "F1 [P1]")
-
-    def test_a_status_for_a_finding_of_no_round_here_is_inconclusive(self):
-        self.record(message(F7="FIXED"))
-        self.check(1, "F7, which no round of this branch found")
+    def test_another_branch_keeps_its_own(self):
         self.git("switch", "-q", "-c", "other", "develop")
         self.commit("another branch's work")
-        self.record(P1)
+        self.review(P1)
+        self.begin()
         self.git("switch", "-q", "feat")
-        self.record(message(F1="NOT FIXED"))
-        self.check(1, "F1, which no round of this branch found")
-        self.assertEqual(self.owed(), "none")
+        self.review(message(F1="FIXED"))
+        self.check(1, "gives a status to F1, which it was not asked about")
+        self.reject("R3", "F2")
+        self.review(LGTM)
+        self.check(0)
+
+    def test_a_number_codex_made_up(self):
+        self.review(message(F7="FIXED"))
+        self.check(1, "F7, which it was not asked about")
+
+    def test_two_findings_never_share_a_number(self):
+        self.review(message(finding("P1", "bug A")))
+        self.review(message(finding("P1", "bug B"), F1="FIXED"))
+        self.check(1, "F2 [P1] bug B")
+        self.review(message(F2="FIXED"))
+        self.check(0)
+
+    def test_a_finding_fixed_or_rejected_is_not_asked_about_again(self):
+        self.review(message(finding("P1", "one"), finding("P3", "two"), finding("P2", "three"), finding("P2", "four")))
+        self.reject("R1", "F3")
+        self.review(message(F1="FIXED", F4="NOT FIXED"))
+        snapshot = self.begin()
+        with open(os.path.join(snapshot, "request.txt")) as handle:
+            self.assertEqual(re.findall(r"^F\d+.*$", handle.read(), re.M), ["F4 [P2] four"])
 
     def test_of_two_statuses_for_one_finding_not_fixed_is_kept(self):
-        self.record(message(finding("P3")))
         for states in (("FIXED", "NOT FIXED"), ("NOT FIXED", "FIXED")):
-            self.record(json.dumps({"earlier": [{"id": "F1", "status": s} for s in states], "findings": [],
-                                    "verdict": "LGTM"}))
-            self.check(1, "F1 has two statuses")
-            self.assertIn("F1 [P3]", self.owed())
-            self.record(message(F1="FIXED"))
-            self.check(0)
-
-    def test_owed_lists_what_the_next_prompt_must(self):
-        self.record(message(finding("P1", "one"), finding("P3", "two"), finding("P2", "three"), finding("P2", "four")))
-        self.answer("R1", "F3", "--rejected", "intended")
-        self.answer("R1", "F4", "--fixed", self.commit("fix four"))
-        self.assertEqual(self.owed(), "F1 [P1] one\nF4 [P2] four")
-        self.record(message(F1="FIXED", F4="FIXED"))
-        self.assertEqual(self.owed(), "none")
+            with self.subTest(states):
+                self.fresh_repo()
+                self.review(P1)
+                self.review(json.dumps({"earlier": [{"id": "F1", "status": s} for s in states], "findings": [],
+                                        "verdict": "LGTM"}))
+                self.check(1, "F1 has two statuses")
+                self.state("F1 [P1] a bug (R2): open")
 
 
-class Answers(Case):
+class Rejections(Case):
 
-    def test_open_until_every_finding_is_answered(self):
-        self.record(message(finding("P1"), finding("P2")))
-        self.answer("R1", "F1", "--fixed", self.commit("fix F1"))
-        self.check(1, "F2 [P2]")
-        self.answer("R1", "F2", "--rejected", "the caller logs it")
-        self.check(0, "rejected the caller logs it")
+    def test_a_rejection_is_of_one_raise(self):
+        self.review(P1)
+        self.review(message(F1="NOT FIXED"))
+        self.reject("R1", "F1", "reason for round 1")
+        self.check(1, "F1 [P1] a bug (R2)")
+        self.reject("R2", "F1", "reason for round 2")
+        self.check(0, "rejected: reason for round 2")
 
-    def test_an_answer_is_to_one_raise(self):
-        """A delayed answer to round 1 must not land on what round 2 says about the same finding."""
-        self.record(P1)
-        self.record(message(F1="NOT FIXED"))
-        self.answer("R1", "F1", "--rejected", "reason for round 1", code=1, text="last raised by round R2")
-        self.answer("R2", "F1", "--rejected", "reason for round 2")
-        self.check(0)
-
-    def test_a_fix_the_last_round_reviewed_needs_its_word(self):
-        self.record(P1)
-        fix = self.commit("fix F1")
-        self.answer("R1", "F1", "--fixed", fix)
-        self.check(0, "claimed")
-        self.record(LGTM)  # it had the fix in front of it and says nothing about F1
-        self.check(1, "did not mark it FIXED")
-        self.record(message(F1="FIXED"))
-        self.check(0)
-
-    def test_what_takes_no_answer(self):
-        self.record(message(finding("P1"), finding("P3")))
-        self.answer("R1", "F2", "--rejected", "a nit", code=1, text="not a blocking finding")
-        self.answer("R1", "F9", "--rejected", "no such", code=1, text="not a blocking finding")
-        self.record(message(F1="FIXED"))
-        self.answer("R1", "F1", "--rejected", "late", code=1, text="marked it fixed")
-
-    def test_a_fix_is_a_commit_of_this_branch_after_the_reviewed_one(self):
-        reviewed = self.git("rev-parse", "HEAD")
-        self.record(P1)
-        self.git("switch", "-q", "-c", "elsewhere")
-        elsewhere = self.commit("not on feat")
-        self.git("switch", "-q", "feat")
-        self.commit("later")
-        for fix, text in ((reviewed, "not a commit on this branch after"), (elsewhere, "not a commit on this branch"),
-                          (self.inherited, "not a commit on this branch"), ("", "is not a commit")):
-            with self.subTest(text, fix=fix):
-                self.answer("R1", "F1", f"--fixed={fix}", code=1, text=text)
-
-    def test_a_fix_no_longer_on_the_branch_does_not_count(self):
-        self.record(P1)
-        self.answer("R1", "F1", "--fixed", self.commit("fix F1"))
-        self.expect(1, "F1 [P1]", "check", "--base", "develop", "--rev", "HEAD~1")
-
-    def test_a_rejection_needs_a_reason(self):
-        self.record(P1)
-        self.answer("R1", "F1", "--rejected", "  ", code=1, text="needs its reason")
-        self.answer("R1", "F1", "--rejected", "\x1b", code=1)
-        self.check(1)
+    def test_what_cannot_be_rejected(self):
+        self.review(message(finding("P1"), finding("P3")))
+        for round_, finding_, reason, text in (("R1", "F2", "a nit", "did not raise"), ("R1", "F9", "x", "did not raise"),
+                                               ("R2", "F1", "x", "R1 did"), ("R1", "F1", "  ", "needs its reason"),
+                                               ("R1", "F1", "\x1b", "needs its reason")):
+            with self.subTest(text, finding=finding_):
+                self.reject(round_, finding_, reason, code=1, text=text)
+        self.reject("R1", "F1")
+        self.reject("R1", "F1", "another", code=1)
 
 
 class TheRecord(Case):
 
-    def test_an_interrupted_record_leaves_nothing_behind(self):
-        """Codex round 4, F14: saving stops halfway, here on its last row; it is then retried."""
-        self.record(P1)
+    def test_an_interrupted_step_leaves_nothing_behind(self):
+        """Codex round 4: saving stops halfway, here on its last row; it is then run again."""
+        self.review(P1)
         db = self.database()
-        db.execute("create trigger interrupt before insert on finding when new.severity = 'P2'"
-                   " begin select raise(abort, 'interrupted'); end")
-        snapshot = self.snapshot(message(finding("P1"), finding("P2"), F1="FIXED"))
-        self.expect(1, "interrupted", "record", "--snapshot", snapshot)
-        self.check(1, "F1 [P1]")
+        db.execute("create trigger interrupt before insert on status begin select raise(abort, 'interrupted'); end")
+        snapshot = self.begin()
+        self.finish(snapshot, message(finding("P2"), F1="FIXED"), code=1, text="interrupted")
+        self.check(1, "R2 has begun and has no result")
         db.execute("drop trigger interrupt")
-        self.save(snapshot)
-        self.check(1, "F3 [P2] a bug (R2)")
+        self.finish(snapshot, message(finding("P2"), F1="FIXED"))
+        self.check(1, "F2 [P2] a bug (R2)")
 
     def test_rows_are_never_changed_or_removed(self):
-        self.record(message(finding("P1"), finding("P3")))
-        self.record(message(F2="NOT FIXED"))
-        self.answer("R1", "F1", "--rejected", "x")
+        self.review(P1)
+        self.review(message(F1="NOT FIXED"))
+        self.reject("R2", "F1")
         db = self.database()
-        for table in ("round", "finding", "status", "answer"):
+        for table in ("round", "result", "finding", "offered", "status", "rejection"):
             for change in (f"delete from {table}", f"update {table} set rowid = 99"):
                 with self.subTest(change), self.assertRaisesRegex(sqlite3.Error, "only grows"):
                     db.execute(change)
 
-    def test_rounds_recorded_at_once_are_all_kept(self):
-        snapshots = [self.snapshot(P1) for _ in range(6)]
-        runs = [subprocess.Popen([sys.executable, "-I", VERDICT, "--repo", self.repo, "record", "--snapshot", s],
-                                 env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                for s in snapshots]
-        for run in runs:
-            _, error = run.communicate(timeout=60)
-            self.assertEqual(run.returncode, 0, error)
-        self.assertEqual(len(self.owed().splitlines()), 6)
+    def test_steps_run_at_once_are_all_kept(self):
+        snapshots = [self.clone() for _ in range(6)]
 
-    def test_recording_the_same_run_twice_is_a_no_op(self):
-        snapshot = self.snapshot(P1)
-        self.save(snapshot)
-        self.assertIn("already recorded as round R1", self.save(snapshot))
-        self.assertEqual(self.owed(), "F1 [P1] a bug")
+        def at_once(*step: str) -> None:
+            runs = [subprocess.Popen([sys.executable, "-I", VERDICT, "--repo", self.repo, step[0], "--snapshot", s,
+                                      *step[1:]], env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                    for s in snapshots]
+            for run in runs:
+                _, error = run.communicate(timeout=60)
+                self.assertEqual(run.returncode, 0, error)
 
-    def test_a_run_without_an_answer_supersedes_an_older_lgtm(self):
-        self.record(LGTM)
-        self.record(None)
-        self.check(1, "not a JSON object")
-
-    def test_the_run_that_ended_last_is_the_last_round_whatever_the_order_of_recording(self):
-        for last, code in ((None, 1), (LGTM, 0)):
-            with self.subTest(code=code):
-                self.fresh_repo()
-                older, newer = self.snapshot(LGTM if last is None else None), self.snapshot(last)
-                self.save(newer)
-                self.save(older)
-                self.check(code, "round R1")
+        at_once("begin", "--base", "develop")
+        for snapshot in snapshots:
+            for name, content in (("review.txt", CODEX_LOG), ("last.txt", P1), ("sandbox.txt", "yes")):
+                self.write(snapshot, name, content)
+        at_once("record", "--held")
+        self.assertEqual(self.verdict("check", "--base", "develop").stderr.count("[P1]"), 6)
 
     def test_a_damaged_or_newer_record_stops_every_step(self):
-        self.record(LGTM)
+        self.review(LGTM)
         self.database().execute("pragma user_version = 2")
         self.check(1, "version 2")
         with open(os.path.join(self.repo, ".git", "codex-review", "rounds.db"), "w") as handle:
@@ -494,24 +620,24 @@ class TheRecord(Case):
         self.check(1, "the review record")
 
     def test_a_worktree_shares_the_record(self):
-        self.record(LGTM)
-        tree = os.path.join(self.temp.name, "wt")
+        self.review(LGTM)
+        tree = os.path.join(self.temp, "wt")
         self.git("worktree", "add", "-q", "-b", "wt-branch", tree)
         self.assertEqual(self.verdict("check", "--base", "develop", repo=tree).returncode, 0)
 
     def test_show(self):
-        self.expect(3, "no Codex round", "show", "--base", "develop")
-        self.record(P1, held="no")
-        self.answer("R1", "F1", "--rejected", "intended")
-        self.expect(0, "does not count: the run's sandbox", "show", "--base", "develop")
-        self.expect(0, "F1 [P1] a bug (R1): rejected intended", "show", "--base", "develop")
+        self.review(P1, "--not-held", "a stray commit")
+        self.reject("R1", "F1")
+        self.state("does not count: its sandbox was not shown to hold: a stray commit")
+        self.state("F1 [P1] a bug (R1): rejected: intended")
         self.expect(0, '"evidence": "e"', "show", "--round", "R1")
         self.expect(0, "OpenAI Codex v0.172.0", "show", "--round", "R1")
-        self.expect(1, "no round R9", "show", "--round", "R9")
+        self.expect(1, "no result of a round R9", "show", "--round", "R9")
 
     def test_bad_usage_is_its_own_status(self):
-        for step in (("check",), ("show",), ("answer", "--base", "develop", "--round", "1", "--finding", "F1",
-                                             "--rejected", "x")):
+        for step in (("check",), ("show",), ("begin", "--snapshot", "x"), ("record", "--snapshot", "x"),
+                     ("record", "--snapshot", "x", "--not-held", " "),
+                     ("reject", "--round", "1", "--finding", "F1", "--reason", "x")):
             with self.subTest(step):
                 self.assertEqual(self.verdict(*step).returncode, 2)
 

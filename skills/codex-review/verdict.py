@@ -1,45 +1,46 @@
-"""Keep each /codex-review round where a merge script can ask whether a branch's review leaves anything open.
+"""Keep each /codex-review round where a merge script can ask whether Codex's review leaves anything open.
 
-    verdict.py --repo R record --snapshot DIR
-        step 4b: keep the round; prints its number (R3) and its findings with theirs (F12)
-    verdict.py --repo R answer --base BASE --round R3 --finding F12 (--fixed SHA | --rejected REASON)
-        step 5: answer a blocking finding, as round R3 raised it
-    verdict.py --repo R owed --base BASE
-        step 3: the earlier findings the next round's prompt must list
+    verdict.py --repo R begin --snapshot DIR --base BASE
+        step 2, just before Codex runs: register the round (R3) and write DIR/request.txt, the fixed part of its prompt
+    verdict.py --repo R begin --snapshot DIR --unrecorded HOW
+        the same request for a review no merge relies on, HOW saying how to see the change; nothing is registered
+    verdict.py --repo R record --snapshot DIR (--held [--moved-ref REF]... | --not-held WHY) [--no-answer]
+        step 4b: save the round's result; prints its findings with their numbers (F12)
+    verdict.py --repo R reject --round R3 --finding F12 --reason WHY
+        step 5: a blocking finding that will not be fixed, as round R3 raised it
     verdict.py --repo R check --base BASE [--rev REV]
         may REV merge into BASE, as far as Codex's review goes?
     verdict.py --repo R show --base BASE [--rev REV]  |  show --round R3
-        the branch's rounds and where each finding stands; or one round's answer and log
+        the rounds and where each finding stands; or one round's answer and log
 
-BASE is what the branch merges into. `record` takes nothing typed by hand: it reads the snapshot folder of
-/codex-review steps 2 to 4. DIR/repo is the clone Codex read (its HEAD is the reviewed commit), DIR/base.txt the
-commit its diff starts from, DIR/prompt.txt what it was asked, DIR/last.txt its final message (`codex exec -o`, in
-the shape of review-schema.json), DIR/review.txt its whole log and DIR/held.txt step 4's result. Its exit status
-says the round was saved, not that it passed.
+BASE is what the branch merges into. DIR is the snapshot folder of /codex-review: DIR/repo the clean clone Codex reads,
+DIR/last.txt its final message (`codex exec -o`, in the shape of review-schema.json), DIR/review.txt its log and
+DIR/sandbox.txt step 4's sandbox check.
 
 The record is one SQLite file, codex-review/rounds.db in R's common git directory, so every worktree shares it and
-nothing is committed. A round is saved whole or not at all. Rows are only ever added: the database refuses an
+nothing is committed. Each step saves all of its rows or none. Rows are only ever added: the database refuses an
 update or a delete. The verdict and findings come from the final message, which Codex writes itself, never from the
 log, where command output could imitate them.
 
-What is open is never stored. Every step works it out again from all the branch's rounds (`standing`), so no round
-can pass on a wrong list, whatever order rounds were recorded in:
-- The branch's rounds are those on a commit of REV's first-parent line outside BASE, ordered by commit, then by when
-  the run ended. One on an inherited commit, or on a branch merged in from the side, is not among them.
-- A round COUNTS (`why_not`) when its diff was the whole branch, from a commit BASE contains, over a clean commit,
-  its sandbox held and its answer was in shape.
-- A round RAISES a finding by reporting it as P1 or P2, or by marking an earlier one NOT FIXED, counting or not.
-- A raised finding is closed by a later round that counts and marks it FIXED (or FIXED DIFFERENTLY), or by an answer
-  to that raise: a reason for rejecting it, or a fix, a commit after the round that raised it. A fix the last round
-  had in front of it needs that round's word; one made since does not. Silence closes nothing.
-`check` passes when the last of the branch's rounds counts and nothing is open. It counts the commits since, and does
-not judge them.
+What is open is never stored; every step works it out from the rounds (`standing`):
+- The rounds are those that reviewed a commit REV would bring into BASE, on a branch merged into it included.
+- A round RAISES a finding by reporting it as P1 or P2, or by marking an earlier one NOT FIXED. An answer that is not
+  wholly in the schema's shape raises one more, UNREAD: something in it may have been lost, so it has to be read.
+- A round COUNTS (`why_not`) when BASE contains the commit its diff starts from, its sandbox held and its answer was
+  in shape.
+- A raise is closed by a reason for rejecting it, or by a round that counts, was asked about that very raise, and
+  marks it FIXED (or FIXED DIFFERENTLY). Asked about it and marking it NOT FIXED, a round raises it anew in its place.
+  Nothing else closes one: not silence, not a claim that a commit fixes it.
+`check` passes when no round has begun without a result, the newest round of REV itself counts, nothing is open, and
+REV merges into BASE without conflict. REV may be ahead of the reviewed commit only by merges of BASE that git makes
+on its own, with no hand in them (`covered`).
 
-It resists honest mistakes, rounds run side by side and answers off the schema. It is not tamper-proof against a
-process that rewrites the file on purpose.
+It resists honest mistakes, rounds run side by side, interrupted steps and answers off the schema. It is not
+tamper-proof against a process that rewrites the record or the snapshot on purpose, and a rewritten history (an amend,
+a rebase) starts the branch's review afresh.
 
-Exit status: 0 done or passing; 1 refused, or `check` failing, with the reason; 2 bad usage; 3 no round on the
-branch's own commits. Plan 0046, issue #78.
+Exit status: 0 done or passing; 1 refused, or `check` failing, with the reason; 2 bad usage; 3 `check` found no round
+of REV itself. Plan 0046, issue #78.
 """
 from __future__ import annotations
 
@@ -51,7 +52,6 @@ import re
 import sqlite3
 import subprocess
 import sys
-import time
 import urllib.parse
 
 SEVERITIES = ("P1", "P2", "P3", "UNVERIFIED")
@@ -60,64 +60,92 @@ VERDICTS = ("LGTM", "CHANGES REQUESTED")
 NUMBER = r"[1-9][0-9]{0,8}"
 NONE_COVERS = 3
 
-TABLES = ("round", "finding", "status", "answer")
+REQUEST = """\
+Review ONLY the change described below in this repository ({where}).
+To see it: {how}. Read surrounding files for context. Do NOT modify anything, and do not commit.
+
+Report every finding in this one pass, and with each one every other place the same mistake occurs.
+Give each a severity: P1 (must fix), P2 (should fix before merge) or P3 (a nit).
+For each, evidence: a command you ran and what it printed, a chain of file:line references that proves it, or a rule
+quoted from the repository; and fix: the smallest change that resolves it. A finding you cannot back with evidence has
+severity UNVERIFIED, and does not block.
+
+{earlier}
+
+Your final answer is JSON in the schema you were given. Set verdict to CHANGES REQUESTED for an evidenced P1 or P2, or
+an earlier finding that is NOT FIXED, and to LGTM otherwise.
+
+"""
+NO_EARLIER = "There are no earlier findings: leave `earlier` empty."
+EARLIER = """Earlier findings of this branch. Give each its status under `earlier`, by its number: FIXED, NOT FIXED or FIXED
+DIFFERENTLY. One you see as still open is NOT FIXED there, not a new finding.
+"""
+
+TABLES = ("round", "result", "finding", "offered", "status", "rejection")
 SCHEMA = [
     """create table round (
         id integer primary key,
-        recorded text not null,
-        ran integer not null,            -- when the run ended, in ns: the last write of its log or its answer
-        snapshot text not null,
+        begun text not null,
+        snapshot text not null unique,
         head text not null,              -- the reviewed commit
-        base text not null,              -- the commit its diff starts from
-        whole integer not null check (whole in (0, 1)),  -- the prompt asked for the whole diff from base to head
-        clean integer not null check (clean in (0, 1)),
-        held integer not null check (held in (0, 1)),
+        base text not null               -- the commit its diff starts from
+    ) strict""",
+    """create table result (                -- none yet: the round is still running, or was interrupted
+        round integer primary key references round,
+        recorded text not null,
+        not_held text not null,          -- why its sandbox was not shown to hold; empty when it was
         verdict text,                    -- null when the answer gives none
-        trouble text not null,           -- why the answer is off the schema; empty when it is not
+        trouble text not null,           -- why the answer does not count; empty when it does
         message text not null,
-        log text not null,
-        unique (snapshot, ran)
+        log text not null
     ) strict""",
     f"""create table finding (
         id integer primary key,
-        round integer not null references round,
-        severity text not null check (severity in {SEVERITIES}),
+        round integer not null references result,
+        severity text not null check (severity in {SEVERITIES + ("UNREAD",)}),
         title text not null
     ) strict""",
-    f"""create table status (
+    """create table offered (               -- the raises a round was asked about
         round integer not null references round,
+        finding integer not null references finding,
+        raised_by integer not null references result,
+        primary key (round, finding, raised_by)
+    ) strict""",
+    f"""create table status (
+        round integer not null references result,
         finding integer not null references finding,
         state text not null check (state in {STATES}),
         primary key (round, finding)
     ) strict""",
-    """create table answer (
-        id integer primary key,
-        recorded text not null,
+    """create table rejection (
         finding integer not null references finding,
-        round integer not null references round,         -- the round whose raise it answers
-        fixed text,
-        rejected text check (trim(rejected) <> ''),
-        check ((fixed is null) <> (rejected is null))
+        raised_by integer not null references result,
+        recorded text not null,
+        reason text not null check (trim(reason) <> ''),
+        primary key (finding, raised_by)
     ) strict""",
     """create view raised as
-        select id as finding, round from finding where severity in ('P1', 'P2')
+        select id as finding, round from finding where severity in ('P1', 'P2', 'UNREAD')
         union all select finding, round from status where state = 'NOT FIXED'""",
     *(f"""create trigger {table}_{verb} before {verb} on {table}
         begin select raise(abort, 'the review record only grows'); end"""
       for table in TABLES for verb in ("update", "delete")),
     "pragma user_version = 1",
 ]
-# Each finding raised on the branch, by its last raise, and whether a later round that counts marked it fixed. A NOT
-# FIXED is itself a raise, so any status after the last raise says fixed.
-WHERE_RAISED = """
-    with last as (select raised.finding, max(line.place) as place
-                  from raised join line on line.round = raised.round group by raised.finding)
-    select finding.id, finding.severity, finding.title, line.round, round.head,
-           exists (select 1 from status join line as later on later.round = status.round
-                   where status.finding = finding.id and later.counts and later.place > last.place) as settled
-    from last join line on line.place = last.place join round on round.id = line.round
-         join finding on finding.id = last.finding
-    order by finding.id"""
+# Every raise by a round in `here`, and where it stands.
+STANDING = """
+    with said as (select status.finding, offered.raised_by, status.state, here.counts
+                  from status join offered using (round, finding) join here using (round))
+    select finding.id, finding.severity, finding.title, raised.round,
+           case when exists (select 1 from said where said.finding = raised.finding and said.raised_by = raised.round
+                             and said.state = 'NOT FIXED') then 'raised again'
+                when exists (select 1 from said where said.finding = raised.finding and said.raised_by = raised.round
+                             and said.state <> 'NOT FIXED' and said.counts) then 'fixed'
+                when rejection.reason is not null then 'rejected: ' || rejection.reason
+                else 'open' end as state
+    from raised join here using (round) join finding on finding.id = raised.finding
+         left join rejection on rejection.finding = raised.finding and rejection.raised_by = raised.round
+    order by finding.id, raised.round"""
 
 
 class Refused(Exception):
@@ -136,21 +164,27 @@ def git(repo: str, *args: str) -> str:
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
+def answers(repo: str, *args: str) -> tuple[bool, str]:
+    """A git command whose exit status 0 or 1 is its answer; any other (a bad name, a broken repository) stops us."""
+    result = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    if result.returncode not in (0, 1):
+        raise Refused(f"git {' '.join(args)}: {result.stderr.strip()}")
+    return result.returncode == 0, result.stdout.strip()
+
+
 def commit(repo: str, rev: str) -> str:
-    result = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"],
-                            capture_output=True, text=True)
-    if result.returncode != 0:
+    found, sha = answers(repo, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
+    if not found:
         raise Refused(f"{rev!r} is not a commit in {repo}")
-    return result.stdout.strip()
+    return sha
 
 
 def is_ancestor(repo: str, older: str, newer: str) -> bool:
-    """True or False from git; any other answer (a bad name, a broken repository) stops the step."""
-    result = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", older, newer],
-                            capture_output=True, text=True)
-    if result.returncode not in (0, 1):
-        raise Refused(f"git merge-base --is-ancestor {older} {newer}: {result.stderr.strip()}")
-    return result.returncode == 0
+    return answers(repo, "merge-base", "--is-ancestor", older, newer)[0]
+
+
+def refs(repo: str) -> str:
+    return git(repo, "for-each-ref", "--format=%(refname) %(objectname)")
 
 
 def now() -> str:
@@ -200,7 +234,7 @@ def unique_keys(pairs: list[tuple[str, object]]) -> dict:
 def parse(last: str) -> dict:
     """The verdict, findings and statuses in a final message, and the trouble with it: anything off the shape of
     review-schema.json. Checked here too, since a schema is a request to the model. What is in shape is kept even
-    when something else is not, so an inconclusive round still raises what it found."""
+    when something else is not."""
     trouble: list[str] = []
     findings: list[tuple[str, str]] = []
     statuses: dict[int, str] = {}
@@ -238,6 +272,9 @@ def parse(last: str) -> dict:
                     trouble.append(f"{item['id']} has two statuses")
                 if statuses.get(number) != "NOT FIXED":
                     statuses[number] = item["status"]
+    if verdict == "CHANGES REQUESTED" and "NOT FIXED" not in statuses.values() \
+            and not any(severity in ("P1", "P2") for severity, _ in findings):
+        trouble.append("CHANGES REQUESTED with nothing marked P1, P2 or NOT FIXED, so nothing says what is open")
     return {"verdict": verdict, "trouble": trouble, "findings": findings, "statuses": statuses}
 
 
@@ -245,206 +282,222 @@ def parse(last: str) -> dict:
 
 def why_not(repo: str, entry: sqlite3.Row, base: str) -> str | None:
     """Why a round does not count for a merge into base; None when it does. The one definition: `check` uses it for
-    the last round, and `standing` for every round that marks a finding fixed."""
+    the round it passes on, and `standing` for every round that marks a finding fixed."""
+    if entry["recorded"] is None:
+        return f"it has no result yet ({entry['snapshot']})"
     if not is_ancestor(repo, entry["base"], base):
         return (f"its diff starts from {entry['base'][:12]}, which the merge target does not contain, so the merge"
                 " would bring in commits it did not see")
-    if not entry["whole"]:
-        return "its prompt did not ask for the whole diff from that commit to HEAD"
-    if not entry["clean"]:
-        return "it reviewed uncommitted work, which is not what merges"
-    if not entry["held"]:
-        return "the run's sandbox was not shown to hold"
+    if entry["not_held"]:
+        return f"its sandbox was not shown to hold: {entry['not_held']}"
     if entry["trouble"]:
         return f"inconclusive: {entry['trouble']}"
     return None
 
 
-def branch_rounds(db: sqlite3.Connection, repo: str, base: str, rev: str) -> list[sqlite3.Row]:
-    """The rounds on rev's first-parent line outside base, in order: by commit, then by when the run ended."""
-    place = {sha: n for n, sha in
-             enumerate(git(repo, "rev-list", "--first-parent", "--reverse", f"{base}..{rev}").split())}
-    rows = db.execute("select id, recorded, ran, head, base, whole, clean, held, verdict, trouble from round")
-    return sorted((row for row in rows if row["head"] in place),
-                  key=lambda row: (place[row["head"]], row["ran"], row["id"]))
+def rounds_of(db: sqlite3.Connection | None, repo: str, base: str, rev: str) -> list[sqlite3.Row]:
+    """The rounds that reviewed a commit rev would bring into base, in the order they began."""
+    if db is None:
+        return []
+    brought = set(git(repo, "rev-list", f"{base}..{rev}").split())
+    rows = db.execute("select id, begun, snapshot, head, base, recorded, not_held, verdict, trouble"
+                      " from round left join result on result.round = round.id order by id")
+    return [row for row in rows if row["head"] in brought]
 
 
-def standing(db: sqlite3.Connection, repo: str, rounds: list[sqlite3.Row], base: str, rev: str) -> list[dict]:
-    """Every finding raised on the branch: the round that raised it last, and whether it is open, fixed (Codex's
-    word), rejected, or claimed fixed by a commit made since the last round."""
-    db.execute("create temp table if not exists line (round integer, place integer, counts integer)")
-    db.execute("delete from temp.line")
-    db.executemany("insert into temp.line values (?, ?, ?)",
-                   [(entry["id"], place, why_not(repo, entry, base) is None) for place, entry in enumerate(rounds)])
-    found = []
-    for row in db.execute(WHERE_RAISED).fetchall():
-        state, note = ("fixed", "") if row["settled"] else ("open", "")
-        for answer in db.execute("select fixed, rejected from answer where finding = ? and round = ? order by id",
-                                 (row["id"], row["round"])).fetchall() if state == "open" else ():
-            if answer["rejected"] is not None:
-                state, note = "rejected", answer["rejected"]
-                break
-            if not fixes(repo, row["head"], answer["fixed"], rev):
-                continue
-            if is_ancestor(repo, answer["fixed"], rounds[-1]["head"]):
-                note = f"the last round had its fix {answer['fixed'][:12]} in front of it and did not mark it FIXED"
-            else:
-                state, note = "claimed", f"by {answer['fixed'][:12]}, after the last round"
-        found.append({"id": row["id"], "severity": row["severity"], "title": row["title"], "round": row["round"],
-                      "head": row["head"], "state": state, "note": note})
-    return found
+def standing(db: sqlite3.Connection | None, repo: str, rounds: list[sqlite3.Row], base: str) -> list[sqlite3.Row]:
+    """Every raise of those rounds, and whether it is open, fixed, rejected or raised again by a later round."""
+    if db is None:
+        return []
+    db.execute("create temp table if not exists here (round integer primary key, counts integer)")
+    db.execute("delete from temp.here")
+    db.executemany("insert into temp.here values (?, ?)",
+                   [(entry["id"], why_not(repo, entry, base) is None) for entry in rounds])
+    return db.execute(STANDING).fetchall()
 
 
-def fixes(repo: str, reviewed: str, fixed: str, rev: str) -> bool:
-    """A fix is a commit after the reviewed one that rev still contains."""
-    return fixed != reviewed and is_ancestor(repo, reviewed, fixed) and is_ancestor(repo, fixed, rev)
+def covered(repo: str, base: str, rev: str) -> list[str]:
+    """The commits whose review is a review of rev: rev, and back from it past each merge of a commit base contains
+    that is exactly what git makes of its two parents on its own."""
+    commits = [rev]
+    while True:
+        parents = git(repo, "rev-list", "--parents", "-n", "1", commits[-1]).split()[1:]
+        if len(parents) != 2 or not is_ancestor(repo, parents[1], base):
+            return commits
+        clean, tree = answers(repo, "merge-tree", "--write-tree", *parents)
+        if not clean or tree != git(repo, "rev-parse", f"{commits[-1]}^{{tree}}"):
+            return commits
+        commits.append(parents[0])
 
 
-def label(item: dict) -> str:
+def label(item: sqlite3.Row) -> str:
     return f"F{item['id']} [{item['severity']}] {item['title']}"
 
 
 # The steps
 
+def cmd_begin(args: argparse.Namespace) -> int:
+    snapshot = os.path.realpath(args.snapshot)
+    clone = os.path.join(snapshot, "repo")
+    if not os.path.isdir(snapshot):
+        raise Refused(f"there is no snapshot folder {snapshot}")
+    if args.unrecorded is not None:
+        where = clone if os.path.isdir(clone) else os.path.realpath(args.repo)
+        how, earlier, said = args.unrecorded, NO_EARLIER, "a review no merge can rely on; nothing is registered"
+    else:
+        head, base = commit(clone, "HEAD"), commit(args.repo, args.base)
+        commit(args.repo, head)  # the reviewed commit must be one of this repository's
+        if git(clone, "status", "--porcelain", "--untracked-files=all"):
+            raise Refused("the snapshot holds uncommitted work, which is not what merges: commit it first, or begin"
+                          " with --unrecorded")
+        if not git(args.repo, "rev-list", "-n", "1", f"{base}..{head}"):
+            raise Refused(f"{args.base} already contains {head[:12]}: there is nothing to review")
+        git(clone, "fetch", "-q", "origin", base)
+        db = open_record(args.repo, write=True)
+        if db.execute("select 1 from round where snapshot = ?", (snapshot,)).fetchone():
+            raise Refused("this snapshot already has its round: take a fresh one for another run")
+        number = db.execute("insert into round (begun, snapshot, head, base) values (?, ?, ?, ?)",
+                            (now(), snapshot, head, base)).lastrowid
+        rounds = rounds_of(db, args.repo, base, head)
+        still = [item for item in standing(db, args.repo, rounds, base)
+                 if item["state"] == "open" and item["severity"] != "UNREAD"]
+        db.executemany("insert into offered values (?, ?, ?)", [(number, i["id"], i["round"]) for i in still])
+        lines = dict.fromkeys(label(item) for item in still)  # one line, though two rounds raised it side by side
+        where, how = clone, f"`git diff {base}...{head}`, the whole of it"
+        earlier = EARLIER + "\n".join(lines) if lines else NO_EARLIER
+        said = f"round R{number} on {head[:12]}, from {base[:12]}; earlier findings asked about: {len(lines)}"
+    for name, text in (("request.txt", REQUEST.format(where=where, how=how, earlier=earlier)),
+                       ("refs.txt", refs(args.repo) + "\n")):
+        with open(os.path.join(snapshot, name), "w", encoding="utf-8") as handle:
+            handle.write(text)
+    if args.unrecorded is None:
+        db.execute("commit")
+    with open(os.path.join(snapshot, "started"), "w"):  # step 4 lists what was written after this
+        pass
+    print(f"began {said}")
+    return 0
+
+
 def cmd_record(args: argparse.Namespace) -> int:
     snapshot = os.path.realpath(args.snapshot)
     clone = os.path.join(snapshot, "repo")
-    head = commit(clone, "HEAD")
-    commit(args.repo, head)  # the reviewed commit must be one of this repository's
-    pinned = (read(os.path.join(snapshot, "base.txt")) or "").strip()
-    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", pinned):
-        raise Refused(f"{snapshot}/base.txt does not hold the full hash of the commit the diff starts from (step 2)")
-    base = commit(args.repo, pinned)
-    commit(clone, pinned)  # Codex could not have diffed against a commit its clone lacks
-    whole = f"`git diff {base}...HEAD`" in (read(os.path.join(snapshot, "prompt.txt")) or "")
-    clean = git(clone, "status", "--porcelain", "--untracked-files=all") == ""
-    paths = [os.path.join(snapshot, name) for name in ("review.txt", "last.txt")]
-    log, last = read(paths[0]), read(paths[1])
-    # No log, so no header step 4 could have read: not shown to hold.
-    held = log is not None and (read(os.path.join(snapshot, "held.txt")) or "").strip() == "yes"
-    times = [os.stat(path).st_mtime_ns for path in paths if os.path.isfile(path)]
-    result = parse(last or "")
-
     db = open_record(args.repo, write=True)
-    ran = max(times) if times else time.time_ns()
-    again = db.execute("select id from round where snapshot = ? and ran = ?", (snapshot, ran)).fetchone()
-    if again:
-        print(f"already recorded as round R{again['id']}")
-        return 0
-    for number in list(result["statuses"]):
-        row = db.execute("select head from finding join round on round.id = finding.round where finding.id = ?",
-                         (number,)).fetchone()
-        if row is None or not is_ancestor(args.repo, row["head"], head):
-            result["trouble"].append(f"earlier gives a status to F{number}, which no round of this branch found")
-            del result["statuses"][number]
-    number = db.execute(
-        "insert into round (recorded, ran, snapshot, head, base, whole, clean, held, verdict, trouble, message, log)"
-        " values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (now(), ran, snapshot, head, base, whole, clean, held, result["verdict"],
-         printable("; ".join(result["trouble"])), last or "", log or "")).lastrowid
-    lines = []
+    entry = db.execute("select id, head, message from round left join result on result.round = round.id"
+                       " where snapshot = ?", (snapshot,)).fetchone()
+    if entry is None:
+        raise Refused(f"no round was begun for {snapshot}")
+    log, last = (read(os.path.join(snapshot, name)) for name in ("review.txt", "last.txt"))
+    if entry["message"] is not None:
+        if entry["message"] == (last or ""):
+            print(f"round R{entry['id']} is already recorded")
+            return 0
+        raise Refused(f"round R{entry['id']} is already recorded, with another answer: take a fresh snapshot and run"
+                      " Codex again")
+    if not last and not args.no_answer:
+        raise Refused("there is no last.txt: Codex is still running, or ended without an answer. Only if it has ended,"
+                      " add --no-answer")
+    if args.held:
+        moved = {line.split()[0] for line in set((read(os.path.join(snapshot, "refs.txt")) or "").splitlines())
+                 ^ set(refs(args.repo).splitlines()) if line}
+        if log is None or (read(os.path.join(snapshot, "sandbox.txt")) or "").strip() != "yes":
+            raise Refused("step 4's sandbox check did not say it held (sandbox.txt, review.txt): use --not-held")
+        if moved - set(args.moved_ref):
+            raise Refused("moved since the round began: " + ", ".join(sorted(moved - set(args.moved_ref))) + "\nName"
+                          " each one you can explain with --moved-ref, or use --not-held")
+    result = parse(last) if last else {"verdict": None, "trouble": [], "findings": [], "statuses": {}}
+    trouble = result["trouble"]
+    if last and (commit(clone, "HEAD") != entry["head"] or git(clone, "status", "--porcelain",
+                                                               "--untracked-files=all")):
+        trouble.append("the snapshot is not as it was when the round began")
+    asked = {row["finding"] for row in db.execute("select finding from offered where round = ?", (entry["id"],))}
+    for finding in sorted(set(result["statuses"]) - asked):
+        trouble.append(f"it gives a status to F{finding}, which it was not asked about")
+        del result["statuses"][finding]
+    if trouble:
+        result["findings"].append(("UNREAD", printable(f"the answer of round R{entry['id']} is off its contract, so"
+                                                       f" read it whole: {'; '.join(trouble)}")))
+    db.execute("insert into result values (?, ?, ?, ?, ?, ?, ?)",
+               (entry["id"], now(), "" if args.held else printable(args.not_held), result["verdict"],
+                printable("; ".join(trouble)) if last else "Codex gave no answer", last or "", log or ""))
+    print(f"recorded round R{entry['id']} on {entry['head'][:12]}:"
+          f" {'INCONCLUSIVE' if trouble or not last else result['verdict']}")
     for severity, title in result["findings"]:
         finding = db.execute("insert into finding (round, severity, title) values (?, ?, ?)",
-                             (number, severity, title)).lastrowid
-        lines.append(f"  F{finding} [{severity}] {title}")
+                             (entry["id"], severity, title)).lastrowid
+        print(f"  F{finding} [{severity}] {title}")
     for finding, state in result["statuses"].items():
-        db.execute("insert into status values (?, ?, ?)", (number, finding, state))
-        lines.append(f"  F{finding} {state}")
+        db.execute("insert into status values (?, ?, ?)", (entry["id"], finding, state))
+        print(f"  F{finding} {state}")
+    for finding in sorted(asked - set(result["statuses"])):
+        print(f"  F{finding}: no status, so it stays open")
     db.execute("commit")
-    print(f"recorded round R{number} on {head[:12]}: {'INCONCLUSIVE' if result['trouble'] else result['verdict']}")
-    for reason in result["trouble"]:
-        print(f"  inconclusive: {printable(reason)}")
-    for flag, reason in ((whole, "its prompt does not ask for `git diff <base.txt's commit>...HEAD`"),
-                         (clean, "it reviewed uncommitted work"), (held, "its sandbox was not shown to hold")):
-        if not flag:
-            print(f"  no merge counts it: {reason}")
-    print("\n".join(lines) or "  no findings")
     return 0
 
 
-def branch(args: argparse.Namespace, rev: str = "HEAD", write: bool = False):
-    """The record, the branch's rounds and where its findings stand. The rounds are empty when none is on it."""
-    base, tip = commit(args.repo, args.base), commit(args.repo, rev)
-    db = open_record(args.repo, write)
-    rounds = branch_rounds(db, args.repo, base, tip) if db else []
-    return db, base, tip, rounds, standing(db, args.repo, rounds, base, tip) if rounds else []
-
-
-def none_covers(args: argparse.Namespace) -> int:
-    print(f"no Codex round on this branch's own commits outside {args.base}", file=sys.stderr)
-    return NONE_COVERS
-
-
-def cmd_owed(args: argparse.Namespace) -> int:
-    _, _, _, _, found = branch(args)
-    owed = [item for item in found if item["state"] in ("open", "claimed")]
-    print("\n".join(label(item) for item in owed) or "none")
-    return 0
-
-
-def cmd_answer(args: argparse.Namespace) -> int:
-    fixed = commit(args.repo, args.fixed) if args.fixed is not None else None
-    if fixed is None and not args.rejected.strip():
+def cmd_reject(args: argparse.Namespace) -> int:
+    reason = printable(args.reason)
+    if not reason:
         raise Refused("a rejection needs its reason")
-    db, _, tip, rounds, found = branch(args, write=True)
-    if not rounds:
-        return none_covers(args)
-    item = next((item for item in found if item["id"] == args.finding), None)
-    if item is None or item["state"] == "fixed":
-        raise Refused(f"F{args.finding} is not a blocking finding of this branch"
-                      + (": a later round marked it fixed" if item else ""))
-    if item["round"] != args.round:
-        raise Refused(f"F{args.finding} was last raised by round R{item['round']}, not R{args.round}: read what that"
-                      " round says before answering it")
-    if fixed is not None and not fixes(args.repo, item["head"], fixed, tip):
-        raise Refused(f"{args.fixed} is not a commit on this branch after {item['head'][:12]}, which R{args.round}"
-                      " reviewed")
-    db.execute("insert into answer (recorded, finding, round, fixed, rejected) values (?, ?, ?, ?, ?)",
-               (now(), args.finding, args.round, fixed, None if fixed else printable(args.rejected)))
+    db = open_record(args.repo, write=True)
+    rows = [row["round"] for row in db.execute("select round from raised where finding = ?", (args.finding,))]
+    if args.round not in rows:
+        raise Refused(f"round R{args.round} did not raise F{args.finding} as a blocking finding"
+                      + (f"; {', '.join(f'R{row}' for row in rows)} did" if rows else ""))
+    db.execute("insert into rejection values (?, ?, ?, ?)", (args.finding, args.round, now(), reason))
     db.execute("commit")
-    print(f"answered F{args.finding}, as round R{args.round} raised it")
+    print(f"rejected F{args.finding}, as round R{args.round} raised it")
     return 0
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    _, base, tip, rounds, found = branch(args, args.rev)
-    if not rounds:
-        return none_covers(args)
-    last = rounds[-1]
-    since = git(args.repo, "rev-list", "--count", f"{last['head']}..{tip}")
-    where = f"round R{last['id']} ({since} commit(s) since)"
-    reason = why_not(args.repo, last, base)
+    base, rev = commit(args.repo, args.base), commit(args.repo, args.rev)
+    db = open_record(args.repo)
+    rounds = rounds_of(db, args.repo, base, rev)
+    for entry in rounds:
+        if entry["recorded"] is None:
+            raise Refused(f"round R{entry['id']} has begun and has no result: {entry['snapshot']}. Record it; if it was"
+                          " interrupted, with --not-held and --no-answer")
+    commits = covered(args.repo, base, rev)
+    own = [entry for entry in rounds if entry["head"] in commits]
+    if not own:
+        print(f"no Codex round reviewed {args.rev} ({rev[:12]})" + (
+            f"; the newest of the {len(rounds)} before it, R{rounds[-1]['id']}, reviewed {rounds[-1]['head'][:12]}"
+            if rounds else ""), file=sys.stderr)
+        return NONE_COVERS
+    reason = why_not(args.repo, own[-1], base)
     if reason:
-        raise Refused(f"{where}: {reason}")
+        raise Refused(f"round R{own[-1]['id']}: {reason}")
+    found = standing(db, args.repo, rounds, base)
     still = [item for item in found if item["state"] == "open"]
     if still:
-        raise Refused("\n".join([f"{where}: {last['verdict']}; open:"] + [
-            f"  {label(item)} (R{item['round']}{'; ' + item['note'] if item['note'] else ''})" for item in still]))
-    if last["verdict"] == "CHANGES REQUESTED" and not any(item["round"] == last["id"] for item in found):
-        raise Refused(f"{where}: CHANGES REQUESTED with nothing marked P1, P2 or NOT FIXED, so nothing says what is"
-                      " open")
-    print(f"{where}: {last['verdict']}; nothing open"
-          + "".join(f"\n  {label(item)}: {item['state']} {item['note']}".rstrip() for item in found))
+        raise Refused("\n".join(["open:"] + [f"  {label(item)} (R{item['round']})" for item in still]))
+    if not answers(args.repo, "merge-tree", "--write-tree", base, rev)[0]:
+        raise Refused(f"{args.rev} conflicts with {args.base}: merge {args.base} into it, then have the result reviewed")
+    print(f"round R{own[-1]['id']}: {own[-1]['verdict']}; nothing open. {rev} may merge into {base}")
+    for item in found:
+        if item["state"].startswith("rejected"):
+            print(f"  {label(item)} (R{item['round']}): {item['state']}")
     return 0
 
 
 def cmd_show(args: argparse.Namespace) -> int:
+    db = open_record(args.repo)
     if args.round is not None:
-        db = open_record(args.repo)
-        row = db and db.execute("select message, log from round where id = ?", (args.round,)).fetchone()
+        row = db and db.execute("select message, log from result where round = ?", (args.round,)).fetchone()
         if not row:
-            raise Refused(f"there is no round R{args.round}")
+            raise Refused(f"there is no result of a round R{args.round}")
         print(f"{row['message']}\n\n---- Codex's log ----\n{row['log']}")
         return 0
-    _, base, _, rounds, found = branch(args, args.rev)
-    if not rounds:
-        return none_covers(args)
+    base, rev = commit(args.repo, args.base), commit(args.repo, args.rev)
+    rounds = rounds_of(db, args.repo, base, rev)
     for entry in rounds:
         reason = why_not(args.repo, entry, base)
-        print(f"R{entry['id']} {entry['recorded']} on {entry['head'][:12]}: {entry['verdict'] or 'no verdict'}"
+        print(f"R{entry['id']} {entry['begun']} on {entry['head'][:12]}: {entry['verdict'] or 'no verdict'}"
               f"{'; does not count: ' + reason if reason else ''}")
-    for item in found:
-        print(f"  {label(item)} (R{item['round']}): {item['state']} {item['note']}".rstrip())
+    for item in standing(db, args.repo, rounds, base):
+        print(f"  {label(item)} (R{item['round']}): {item['state']}")
+    if not rounds:
+        print("no rounds")
     return 0
 
 
@@ -456,30 +509,39 @@ def numbered(letter: str):
     return number
 
 
+def said(text: str) -> str:
+    if not printable(text):
+        raise argparse.ArgumentTypeError("it needs its text")
+    return text
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--repo", default=".")
     steps = parser.add_subparsers(dest="step", required=True)
-    record = steps.add_parser("record")
-    record.add_argument("--snapshot", required=True, help="the review's snapshot folder from step 2")
-    answer = steps.add_parser("answer")
-    answer.add_argument("--round", required=True, type=numbered("R"), help="the round that raised it last")
-    answer.add_argument("--finding", required=True, type=numbered("F"))
-    how = answer.add_mutually_exclusive_group(required=True)
-    how.add_argument("--fixed", help="the commit that fixes it")
-    how.add_argument("--rejected", help="why it is not changed")
-    owed = steps.add_parser("owed")
-    check = steps.add_parser("check")
-    show = steps.add_parser("show")
+    begin, record, reject, check, show = (steps.add_parser(name)
+                                          for name in ("begin", "record", "reject", "check", "show"))
+    for step in (begin, record):
+        step.add_argument("--snapshot", required=True, help="the review's snapshot folder")
+    scope = begin.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--unrecorded", type=said, metavar="HOW", help="how to see a change no merge relies on")
+    sandbox = record.add_mutually_exclusive_group(required=True)
+    sandbox.add_argument("--held", action="store_true", help="step 4 said SANDBOX HELD, and you explained every write")
+    sandbox.add_argument("--not-held", type=said, metavar="WHY")
+    record.add_argument("--moved-ref", action="append", default=[], help="a ref that moved meanwhile, explained")
+    record.add_argument("--no-answer", action="store_true", help="the run has ended and left no last.txt")
+    reject.add_argument("--round", required=True, type=numbered("R"), help="the round that raised it")
+    reject.add_argument("--finding", required=True, type=numbered("F"))
+    reject.add_argument("--reason", required=True, help="why it will not be fixed")
     which = show.add_mutually_exclusive_group(required=True)
     which.add_argument("--round", type=numbered("R"), help="print this round's answer and log")
-    for step in (answer, owed, check, which):
-        step.add_argument("--base", required=step is not which, help="the branch this one merges into")
+    for step in (scope, check, which):
+        step.add_argument("--base", required=step is check, help="what the branch merges into")
     for step in (check, show):
         step.add_argument("--rev", default="HEAD")
     args = parser.parse_args(argv)
     try:
-        return {"record": cmd_record, "answer": cmd_answer, "owed": cmd_owed, "check": cmd_check,
+        return {"begin": cmd_begin, "record": cmd_record, "reject": cmd_reject, "check": cmd_check,
                 "show": cmd_show}[args.step](args)
     except Refused as refusal:
         print(refusal, file=sys.stderr)
