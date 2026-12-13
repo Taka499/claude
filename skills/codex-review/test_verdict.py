@@ -1131,6 +1131,19 @@ class WhereItStops(Case):
         self.finish(self.begin_only("--job", "9"), message(F2="FIXED"))
         self.check(0)
 
+    def test_what_is_not_being_stuck(self):
+        """A round told only of settled findings closes none of them, and one that does not count judged nothing."""
+        self.review(message(finding("P1", "one"), finding("P1", "two")))
+        self.reject("R1", "F1")
+        self.reject("R1", "F2")
+        self.commit("more")
+        self.finish(self.begin_only(), P1)
+        self.fix("R2", "F3")
+        self.commit("the fix")
+        self.finish(self.begin_only(), LGTM, "--not-held", "x")
+        self.commit("more")
+        self.begin_only(text="(what changed since R2); fixes asked about: 1")
+
     def test_the_hard_bound(self):
         self.jobs(j7="A")
         for _ in range(10):

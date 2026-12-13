@@ -70,6 +70,13 @@ class Merging(test_verdict.Case):
         self.assertEqual(self.git("rev-parse", "develop^1", "develop^2").split(), [base, rev])
         self.assertEqual(self.git("rev-parse", "develop", repo=self.origin), self.git("rev-parse", "develop"))
 
+    def test_a_branch_that_holds_develop_still_gets_a_merge_commit(self):
+        self.merge("develop")
+        self.ready()
+        rev = self.git("rev-parse", "feat")
+        self.merge_it(0, "pushed develop")
+        self.assertEqual(self.git("rev-parse", "develop^2"), rev)
+
     def test_a_checkout_of_develop_gets_the_files(self):
         self.ready()
         self.git("switch", "-q", "develop")
