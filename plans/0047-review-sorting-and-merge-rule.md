@@ -51,11 +51,25 @@ branch's work.
 After the last three, going on needs a job the user answered. `verdict.py` asks the task board's own helper, which checks
 that the words are the user's; a project without a board stops there, and the user takes over.
 
-**6. The merge rule.** An opted-in project's merge script merges into `develop` without the user's go when: `check`
-passes on the branch's newest pushed commit; the project's verify is green on the merged tree; no job is open on the
-issue; and the diff touches nothing on the D2 risk list. It merges the two commits `check` names, at once, with the same
-history settings. One additive line in `CLAUDE.md` § Git Operations says so; projects that do not opt in keep today's
-rule.
+**6. The merge rule.** `merge.py` merges into `develop` without the user's go, in a project that opted in. It checks, in
+order, and stops at the first that fails:
+
+1. `.agent-merge.json` is on `develop`. A branch cannot opt in or loosen its own gate.
+2. `develop` and the branch are the same here and on origin.
+3. Nothing takes the user's go: the repository is private; the branch touches no harness, permission, hook, CI or
+   secrets path, nor one the project lists. Otherwise the user's approval in a job stands in (D2).
+4. No open issue blocks the branch's issue, a job for the user included.
+5. `check` passes.
+6. The project's own gate passes on the merge commit itself, made in a checkout of its own.
+
+Then `develop` moves to that very commit, so what was tested is what lands, and is pushed. The release to `main` is never
+done here. One additive bullet in `CLAUDE.md` § Git Operations says so; a project that does not opt in keeps today's
+rule. gkms-contest-ai keeps its own merge script, which can call `check`.
+
+**What it cannot see:** code that handles logins or keys outside the listed paths. A project lists its own in `ask`.
+
+**Still the user's to do:** auto mode has a rule of its own against merges into `develop` (`~/.claude/settings.json`,
+`autoMode.soft_deny`), so a session in auto mode may be stopped until the user adds an exception for this one command.
 
 ## Accepted costs
 
@@ -69,7 +83,7 @@ rule.
    is: its rounds have no bar, so none could count.
 2. Rounds: later diffs, the chain in `check`, the three refusals in `begin`.
 3. `SKILL.md`: sorting becomes step 5; the text it replaces goes.
-4. The merge rule: the opt-in, the line in `CLAUDE.md`.
+4. The merge rule: `merge.py`, the opt-in, the line in `CLAUDE.md`.
 5. Two weeks of measuring in the first project (plan 0044 step 3): rounds per branch, left findings that came back as
    bugs, reverts, waiting time.
 

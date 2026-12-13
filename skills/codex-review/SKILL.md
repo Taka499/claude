@@ -322,7 +322,17 @@ Then report, in one message:
   - **1:** it fails, and says why: a round without a result, a round that does not count, the findings not sorted, not fixed or waiting for the user, or a conflict.
   - **3:** no round reviewed this commit. **2:** bad usage.
 
-**Never push, merge, or open a PR from this skill.** It is a gate, and a gate that also ships is not a gate. Committing the fixes follows the repository's own rules, as any commit does.
+**Never push, merge, or open a PR as part of these steps.** They are a gate, and a gate that also ships is not a gate. Once they are done, a project that opted in merges with `merge.py` (below). Committing the fixes follows the repository's own rules, as any commit does.
+
+## Merging without the user's go
+
+Only in a project whose `develop` holds `.agent-merge.json`, with the branch pushed and its review finished:
+
+```bash
+python3 -I ~/.claude/skills/codex-review/merge.py --repo <repository> --branch <branch> --issue <N>
+```
+
+It checks every condition and stops at the first that fails; its docstring lists them, and the two settings a project gives. `--dry-run` checks all of them and merges nothing. Where it says the merge takes the user's go, file a job to approve it (`task-board`, `ask --kind approve`), and pass `--job <N>` once they have. The project opts in through a merge the user approves.
 
 ## Honesty rules
 
