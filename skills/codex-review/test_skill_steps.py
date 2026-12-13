@@ -1,19 +1,29 @@
-"""Tests for the shell blocks of SKILL.md that verdict.py relies on: step 2's snapshot with its pinned base, and step
-4's final stamp. Each block is read out of SKILL.md itself, so these tests check the text a session copies.
+"""Runs the shell blocks of SKILL.md in the order a session does, with a stand-in for codex. Each block is read out of
+SKILL.md itself, so these tests check the text a session copies.
 Run: python3 -m unittest discover -s skills/codex-review"""
 from __future__ import annotations
 
 import os
 import re
+import stat
 import subprocess
-import sys
 import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
-           GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
-           GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+SHELL = "/bin/zsh" if os.path.exists("/bin/zsh") else "bash"
+# `codex exec … -o FILE -` answers with $ANSWER, and `codex sandbox … touch FILE…` refuses, as the real one does.
+CODEX = """#!/bin/bash
+if [ "$1" = exec ]; then
+  cat > "$TMPDIR/asked"
+  while [ $# -gt 0 ]; do case "$1" in --output-schema) cp "$2" "$TMPDIR/schema";; -o) out=$2;; esac; shift; done
+  printf 'Reading additional input from stdin...\\nOpenAI Codex v0\\n--------\\napproval: never\\nsandbox: read-only\\n--------\\nuser\\n'
+  printf '%s' "$ANSWER" > "$out"
+else
+  while [ "$1" != touch ]; do shift; done; shift
+  for f in "$@"; do echo "touch: $f: Operation not permitted"; done; exit 1
+fi
+"""
 
 
 def block(marker: str) -> str:
@@ -24,86 +34,79 @@ def block(marker: str) -> str:
     return found[0]
 
 
-class Case(unittest.TestCase):
+class Steps(unittest.TestCase):
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.temp = os.path.realpath(temp.name)
+        self.repo = os.path.join(self.temp, "project")
+        with open(os.path.join(self.temp, "codex"), "w") as handle:
+            handle.write(CODEX)
+        os.chmod(handle.name, stat.S_IRWXU)
+        self.env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", TMPDIR=self.temp,
+                        PATH=self.temp + os.pathsep + os.environ["PATH"],
+                        **{f"GIT_{who}_{what}": "t@example.com" for who in ("AUTHOR", "COMMITTER")
+                           for what in ("NAME", "EMAIL")})
+        subprocess.run(["git", "init", "-q", "-b", "develop", self.repo], env=self.env, check=True)
 
-    def shell(self, script: str, **env: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["/bin/zsh" if os.path.exists("/bin/zsh") else "bash", "-c", script],
-                              env=dict(ENV, **env), capture_output=True, text=True, timeout=60)
+    def commit(self, text: str) -> None:
+        subprocess.run(["git", "-C", self.repo, "commit", "-q", "--allow-empty", "-m", text], env=self.env, check=True)
 
+    def step(self, marker: str, code: int = 0, also: str = "", **env: str) -> str:
+        """Run the block that holds marker in a fresh shell, as each Bash call is, with its placeholders filled in."""
+        script = block(marker).replace("<repository>", self.repo).replace("<base>", "develop") \
+            .replace("~/.claude/skills/codex-review", HERE) + also
+        result = subprocess.run([SHELL, "-c", script], env=dict(self.env, **env), capture_output=True, text=True,
+                                timeout=60, cwd=self.temp)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result.stdout
 
-class PinnedBase(Case):
+    def verdict(self, *step: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["python3", "-I", os.path.join(HERE, "verdict.py"), "--repo", self.repo, *step],
+                              env=self.env, capture_output=True, text=True)
 
-    def test_step_2_pins_the_base_and_record_accepts_it(self):
-        repo = os.path.join(self.temp, "repo")
+    def intent(self, snapshot: str) -> None:
+        with open(os.path.join(snapshot, "intent.txt"), "w") as handle:
+            handle.write("INTENT: \"quoted\" $(touch injected)\n")
 
-        def git(*args: str) -> str:
-            return subprocess.run(["git", "-C", repo, *args], env=ENV, capture_output=True, text=True,
-                                  check=True).stdout.strip()
+    def test_a_branch_before_it_merges(self):
+        self.commit("one")
+        subprocess.run(["git", "-C", self.repo, "switch", "-q", "-c", "feat"], env=self.env, check=True)
+        self.commit("the change")
+        snapshot = self.step("git clone -q --revision").strip()
+        self.assertIn("began round R1", self.step("begin --snapshot \"$snapshot\" --base", snapshot=snapshot))
+        self.intent(snapshot)
+        self.step("codex exec --sandbox read-only -c", snapshot=snapshot,
+                  ANSWER='{"earlier": [], "findings": [], "verdict": "LGTM"}')
+        with open(os.path.join(self.temp, "asked")) as handle:
+            self.assertRegex(handle.read(), r"(?s)`git diff [0-9a-f]{40}\.\.\.[0-9a-f]{40}`.*INTENT: \"quoted\" \$\(touch")
+        self.assertEqual(self.step("sandbox_mode=", snapshot=snapshot).strip(), "SANDBOX HELD")
+        self.assertNotIn("refs/", self.step("-cnewer", snapshot=snapshot))
+        self.assertIn("recorded round R1", self.step("record --snapshot", snapshot=snapshot))
+        self.assertEqual(self.verdict("check", "--base", "develop").returncode, 0)
 
-        subprocess.run(["git", "init", "-q", "-b", "develop", repo], env=ENV, check=True)
-        git("commit", "-q", "--allow-empty", "-m", "one")
-        git("switch", "-q", "-c", "feat")
-        git("commit", "-q", "--allow-empty", "-m", "the change")
-        git("switch", "-q", "develop")
-        git("commit", "-q", "--allow-empty", "-m", "develop moved, so feat's history lacks the base")
-        base = git("rev-parse", "develop")
-        git("switch", "-q", "feat")
-        script = block('git clone -q --revision').replace("<repository>", repo).replace("<base>", "develop")
-        result = self.shell(script + '\necho "$snapshot" > "$TMPDIR/where"', TMPDIR=self.temp)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        with open(os.path.join(self.temp, "where")) as handle:
-            snapshot = handle.read().strip()
-        for name, text in (("prompt.txt", f"Run `git diff {base}...HEAD` to see it"), ("review.txt", "log"),
-                           ("last.txt", '{"earlier": [], "findings": [], "verdict": "LGTM"}'), ("held.txt", "yes")):
-            with open(os.path.join(snapshot, name), "w") as handle:
-                handle.write(text)
-        for step in (("record", "--snapshot", snapshot), ("check", "--base", "develop")):
-            result = subprocess.run([sys.executable, "-I", os.path.join(HERE, "verdict.py"), "--repo", repo, *step],
-                                    env=ENV, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
+    def test_uncommitted_work(self):
+        self.commit("one")
+        with open(os.path.join(self.repo, "new.txt"), "w") as handle:
+            handle.write("untracked\n")
+        snapshot = self.step("git clone -q --revision").strip()
+        self.step("uncommitted.patch", snapshot=snapshot)
+        self.assertTrue(os.path.exists(os.path.join(snapshot, "repo", "new.txt")))
+        self.assertIn("nothing is registered", self.step("--unrecorded", snapshot=snapshot))
+        self.intent(snapshot)
+        self.step("codex exec --sandbox read-only -c", snapshot=snapshot, ANSWER="{}")
+        self.step("sandbox_mode=", snapshot=snapshot)
+        self.step("-cnewer", snapshot=snapshot)
 
+    def test_a_repository_with_no_commit_still_gets_its_folder(self):
+        out = self.step("git clone -q --revision", code=1).splitlines()
+        self.assertTrue(os.path.isdir(out[0]), out)
+        self.step("--unrecorded", snapshot=out[0])
 
-class FinalStamp(Case):
-    BEFORE = "refs/heads/feat aaa\nrefs/heads/other bbb\n"
-
-    def stamp(self, after: str | None = BEFORE, sandbox: str | None = "yes", explained: str | None = "") -> str:
-        files = {"refs-before.txt": self.BEFORE, "refs-after.txt": after, "sandbox.txt": sandbox,
-                 "refs-explained.txt": explained}
-        snapshot = tempfile.mkdtemp(dir=self.temp)
-        for name, text in files.items():
-            if text is not None:
-                with open(os.path.join(snapshot, name), "w") as handle:
-                    handle.write(text)
-        self.shell(block('> "$snapshot/refs.diff"'), snapshot=snapshot)
-        with open(os.path.join(snapshot, "held.txt")) as handle:
-            return handle.read().strip()
-
-    def test_unmoved_refs_and_a_held_sandbox(self):
-        self.assertEqual(self.stamp(), "yes")
-
-    def test_a_sandbox_not_shown_to_hold(self):
-        self.assertEqual(self.stamp(sandbox="no"), "no")
-        self.assertEqual(self.stamp(sandbox=None), "no")
-
-    def test_a_moved_ref_must_be_named(self):
-        """Codex round 4, F16: a ref moved during the run, and the stamp said yes."""
-        moved = self.BEFORE.replace("bbb", "ccc")
-        self.assertEqual(self.stamp(moved), "no")
-        self.assertEqual(self.stamp(moved, explained="refs/heads/oth\n"), "no")
-        self.assertEqual(self.stamp(moved, explained="refs/heads/other\n"), "yes")
-        both = moved.replace("aaa", "ddd")
-        self.assertEqual(self.stamp(both, explained="refs/heads/other\n"), "no")
-        self.assertEqual(self.stamp(self.BEFORE + "refs/heads/new eee\n"), "no")
-        self.assertEqual(self.stamp("refs/heads/feat aaa\n"), "no")
-
-    def test_a_step_that_did_not_finish(self):
-        self.assertEqual(self.stamp(after=None), "no")
-        self.assertEqual(self.stamp(explained=None), "no")
+    def test_a_lost_snapshot_variable_stops_the_run(self):
+        self.step("codex exec --sandbox read-only -c", code=1 if SHELL.endswith("zsh") else 127, ANSWER="{}")
+        self.assertFalse(os.path.exists(os.path.join(self.temp, "asked")))
 
 
 if __name__ == "__main__":

@@ -68,9 +68,9 @@ Measured on 2026-10-30 with codex-cli 0.150.1, in a scratch repository and with 
 
 ### 1. Scope the diff, and say what you scoped
 
-- **a branch, before it merges** → the whole of it, `<base>...HEAD`. `<base>` is the branch it will merge into, as it stands where the merge happens: after `git fetch`, `origin/develop` for a merge on GitHub; `develop` for a local merge. Only this scope can count towards a merge (step 4b).
-- **uncommitted work** → the staged, unstaged and untracked changes
-- **part of a branch** → the same as either, narrowed to some paths
+- **a branch, before it merges** → the whole of it, `<base>...HEAD`, committed. `<base>` is the branch it will merge into, as it stands where the merge happens: after `git fetch`, `origin/develop` for a merge on GitHub; `develop` for a local merge. Only this scope is recorded, and only it can count towards a merge.
+- **uncommitted work**, net of what is staged and unstaged → `git diff HEAD`, plus the untracked files
+- **part of either** → the same, narrowed to some paths
 
 **The diff must contain only the intended change.** A stray formatter run or an unrelated edit buries the real change, and Codex will spend its whole review on the noise. Clean it up first, or narrow the paths.
 
@@ -79,16 +79,11 @@ Measured on 2026-10-30 with codex-cli 0.150.1, in a scratch repository and with 
 Codex works in a copy, so its ordinary relative-path commands land there. Its read-only sandbox refuses writes to the copy and to the real repository alike. The copy is for the day that sandbox is not in force: a CLI upgrade, a mistyped flag. Step 4 is what tells you whether anything was written. Each command below writes to a file rather than a pipe, so that every step's own exit status counts, and stops at the first failure:
 
 ```bash
-snapshot=$(mktemp -d "$TMPDIR/codex-review.XXXXXX") || exit 1
+snapshot=$(mktemp -d "$TMPDIR/codex-review.XXXXXX") && echo "$snapshot" || exit 1
 sha=$(git -C <repository> rev-parse --verify HEAD) ||
   { echo "no commit to snapshot: if git -C <repository> rev-list -n 1 --all prints nothing, review in place (below)"; exit 1; }
 GIT_ADVICE=0 git clone -q --revision="$sha" <repository> "$snapshot/repo" || exit 1
-git -C <repository> rev-parse --verify "<base>^{commit}" > "$snapshot/base.txt" || exit 1
-git -C "$snapshot/repo" fetch -q origin "$(cat "$snapshot/base.txt")" || exit 1
-cat "$snapshot/base.txt"
 ```
-
-**`base.txt` pins what the diff starts from:** one commit, resolved once, which the prompt (step 3) and the record (step 4b) both use. A branch name would not do: the snapshot, the repository and GitHub can each hold a different `develop`, and then Codex reviews one diff while the merge brings in another (plan 0046, Codex round 4).
 
 For uncommitted work, carry it over, binary changes and untracked files included. `git apply` is all-or-nothing, so a failure leaves the snapshot as it was:
 
@@ -100,65 +95,56 @@ tar -C <repository> --null -T "$snapshot/untracked.list" -cf "$snapshot/untracke
 tar -C "$snapshot/repo" -xf "$snapshot/untracked.tar" || exit 1
 ```
 
-`--revision` (git 2.49 or later) clones straight to that commit, detached, and brings only that commit's history, hence the `fetch` of the base commit. It fetches from `origin`, which the clone points at the repository. `GIT_ADVICE=0` silences the detached-HEAD notice the clone would print; `-c advice.detachedHead=false` does the same, but this setup's `Bash(git -c *)` ask rule prompts for it. Do not reach it with `git -C <snapshot> checkout` instead: this setup's permission rules deny every mutating `git -C` form, so that step would be refused. The snapshot is detached at `HEAD` and has no branch of its own, so the diff is named by the commit in `base.txt`. Give `mktemp -d` the `$TMPDIR` template: without one, macOS uses the per-user system temp directory, which a session inside Claude Code's sandbox cannot write, and a script that then changes into an empty path runs in the repository instead (measured on 2026-10-12: four stray commits). In the steps below, run Codex from `"$snapshot/repo"` and name that path in the prompt.
+`--revision` (git 2.49 or later) clones straight to that commit, detached. `GIT_ADVICE=0` silences the detached-HEAD notice the clone would print; `-c advice.detachedHead=false` does the same, but this setup's `Bash(git -c *)` ask rule prompts for it. Do not reach it with `git -C <snapshot> checkout` instead: this setup's permission rules deny every mutating `git -C` form, so that step would be refused. Give `mktemp -d` the `$TMPDIR` template: without one, macOS uses the per-user system temp directory, which a session inside Claude Code's sandbox cannot write, and a script that then changes into an empty path runs in the repository instead (measured on 2026-10-12: four stray commits). In the steps below, run Codex from `"$snapshot/repo"` and name that path in the prompt.
 
-Then, with the snapshot complete and just before Codex runs, record the repository's refs and a start marker. They come last on purpose: cloning a local repository hard-links its object files, which updates their change time, so a marker taken earlier would list the clone's own work in step 4.
+Then, with the snapshot complete and just before Codex runs, begin the round. For a branch before it merges:
 
 ```bash
-git -C <repository> for-each-ref --format='%(refname) %(objectname)' > "$snapshot/refs-before.txt" || exit 1
-touch "$snapshot/started" || exit 1
+python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> begin --snapshot "$snapshot" --base <base>
 ```
 
-**A repository with no commit yet** has no `HEAD` to clone: `rev-parse --verify HEAD` stops the first block with the message above, and `git -C <repository> rev-list -n 1 --all` printing nothing confirms it. Review it in place instead: skip the clone and the copy, run this last block, run Codex from `<repository>` itself, writing `<repository>` wherever step 3 has `"$snapshot/repo"` (the `cd`, the prompt, and the stdin form's `grep`), and say in the report that no snapshot was used. In step 4, set `canaries=("$snapshot/codex-canary")` and run the canary from `"$snapshot"` instead of `"$snapshot/repo"`: never point a canary into the repository. The block then expects one refusal. The rest of step 4 is unchanged.
+For any other scope, say how to see the change, and nothing is recorded:
+
+```bash
+python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> begin --snapshot "$snapshot" --unrecorded '`git status --short`, `git diff HEAD`, and each untracked file'
+```
+
+- **It writes `request.txt`, the fixed part of the prompt:** the diff to read, named by two commits; the contract of step 3; and every finding still open on the branch, each to be given a status. So the diff on record is the diff Codex was asked for, and no earlier finding is left out.
+- **It registers the round (`R3`),** in the repository's record (step 4b). From then on no merge passes until the round has a result, so a run that finds something and is interrupted before step 4b is not forgotten.
+- **It notes the repository's refs and the time,** for step 4. It comes last on purpose: cloning a local repository hard-links its object files, which updates their change time, so an earlier marker would list the clone's own work.
+
+For part of a change, put `-- <paths>` inside the backticks, and name the untracked files.
+
+**A repository with no commit yet** has no `HEAD` to clone: `rev-parse --verify HEAD` stops the first block with the message above, and `git -C <repository> rev-list -n 1 --all` printing nothing confirms it. Review it in place instead: skip the clone and the copy, begin with `--unrecorded` and `git diff --cached` in place of `git diff HEAD`, run Codex from `<repository>` itself wherever step 3 has `"$snapshot/repo"`, and say in the report that no snapshot was used. In step 4, set `canaries=("$snapshot/codex-canary")` and run the canary from `"$snapshot"` instead of `"$snapshot/repo"`: never point a canary into the repository. The block then expects one refusal.
 
 ### 3. Run Codex
 
-Write the prompt to `"$snapshot/prompt.txt"` with the Write tool, from this template:
+Write your part of the prompt to `"$snapshot/intent.txt"` with the Write tool:
 
 ```text
-Review ONLY the change described below in this repository (<the full path of "$snapshot/repo">).
-Run <the diff command, from the list below> to see it and read surrounding files for context. Do NOT modify anything, and do not commit.
-
 INTENT: <what this change is for, and what must stay true after it>
 
 Answer these specifically:
 1. <the thing you actually fear about this change>
 2. <the invariant that must not have moved>
-
-Report every finding in this one pass, and with each one every other place the same mistake occurs.
-Give each a severity: P1 (must fix), P2 (should fix before merge) or P3 (a nit).
-For each, evidence: a command you ran and what it printed, a chain of file:line references that proves it,
-or a rule quoted from the repository; and fix: the smallest change that resolves it. A finding you cannot
-back with evidence has severity UNVERIFIED, and does not block.
-<round 2 and later: Earlier findings: <the lines `verdict.py owed` prints>. Give each its status under earlier:
-FIXED, NOT FIXED or FIXED DIFFERENTLY. One you see as still open is NOT FIXED there, not a new finding.>
-Your final answer is JSON in the schema you were given.
-Set verdict to CHANGES REQUESTED only for an evidenced P1 or P2, and to LGTM otherwise.
 ```
 
-The diff command, in backticks as here, with `base.txt`'s commit written out in full:
-
-- **a branch before it merges:** `` `git diff <commit>...HEAD` ``, exactly. `record` looks for this text in the prompt, and a round without it never counts.
-- **uncommitted work:** `` `git status --short`, `git diff HEAD`, and read each untracked file ``
-- **a repository with no commit yet:** `` `git status --short` and `git diff --cached`, and read each untracked file ``
-- **some paths only:** either, with `-- <paths>` inside the backticks
-
-Then, once the Write has reported success, run Codex on it:
+Then, once the Write has reported success, run Codex on both parts:
 
 ```bash
-[ -n "$snapshot" ] && grep -qF "$snapshot/repo" "$snapshot/prompt.txt" || { echo "the prompt does not name this snapshot"; exit 1; }
+cat "${snapshot:?}/request.txt" "$snapshot/intent.txt" > "$snapshot/prompt.txt" || exit 1
 cd "$snapshot/repo" && codex exec --sandbox read-only -c 'approval_policy="never"' --output-schema ~/.claude/skills/codex-review/review-schema.json -o "$snapshot/last.txt" - < "$snapshot/prompt.txt" > "$snapshot/review.txt" 2>&1
 ```
 
 - **The prompt goes through a file, always.** Put in a shell argument, any double quote or `$(…)` in the intent or the findings would split it or run as a command (Codex round 3 of plan 0046). `-` makes `codex exec` read the prompt from stdin, which also meets the `< /dev/null` rule above.
-- **The earlier findings come from the record,** once step 5's answers are in: `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> owed --base <base>` prints them, one per line with number, severity and title, or `none`. They are the blocking findings of every round on the branch that no later round has marked fixed and you have not rejected. One left out of the prompt, or that Codex gives no status, stays open: no round closes a finding by silence.
+- **Do not narrow the scope in `intent.txt`.** What is recorded is a review of the whole diff.
 - **In a worktree-isolated session (EnterWorktree),** the harness refuses a command whose quoted text trips its git check, and `-c 'approval_policy="never"'` does: leave the flag out there. The approval mode then comes from Codex's configuration, and step 4 reads the effective one from the run's header. Measured 2026-09-27 (gakumas-supportcards): the form with the prompt inline was refused three times with "names git in a form too complex to verify", the stdin form ran to a verdict twice.
 
 The run saves Codex's whole log to `"$snapshot/review.txt"`; step 4 reads the run's sandbox mode from its header. `--output-schema` hands Codex `review-schema.json`, beside this file, as the shape of its final answer: `earlier` (the `id` and `status` of each earlier finding), `findings` (`severity`, `title`, `evidence`, `fix`) and `verdict`. A new finding has no number there; step 4b gives it one, so two findings never share one. `-o` (`--output-last-message`) writes that answer alone to `"$snapshot/last.txt"`; step 4b reads the verdict and findings from that file, where no command output can imitate them. Codex's reasoning, and the prose around its findings, stay in the log.
 
-**Keep the prompt and the output inside this review's snapshot, never at a fixed path in `$TMPDIR`.** Every session on the machine shares `$TMPDIR`, so a fixed name such as `$TMPDIR/codex-prompt.txt` can hold another session's prompt, for another project. The Write tool refuses to overwrite a file it has not read this session. If the Codex command then runs anyway, it reviews that other prompt, in that other snapshot, and sends that project's diff to OpenAI. The `grep` above stops it: a prompt that does not name this snapshot's `repo` path in full, as the template above does, is not this review's. Each Bash call is a fresh shell, so `$snapshot` is empty unless this command sets it again to the path step 2 created; the `[ -n "$snapshot" ]` refuses then, rather than relying on `/prompt.txt` not existing. A fresh `mktemp -d` per review gives each prompt a folder no one else writes. Start Codex only once the Write has reported success, never in the same turn as the Write: a command issued alongside it runs before you can see whether the Write failed. Measured 2026-10-29 (gmks-hif-final-stats): the session started Codex in the same turn as a Write that was refused, so a stale prompt from another session ran for a second, ran one `git diff` in that session's snapshot of a different project, and sent the diff out, before it was stopped.
+**Keep the prompt and the output inside this review's snapshot, never at a fixed path in `$TMPDIR`.** Every session on the machine shares `$TMPDIR`, so a fixed name such as `$TMPDIR/codex-prompt.txt` can hold another session's prompt, for another project, and the Write tool refuses to overwrite a file it has not read this session. If the Codex command then runs anyway, it reviews that other prompt and sends that project's diff to OpenAI. A fresh `mktemp -d` per review gives each prompt a folder no one else writes. Each Bash call is a fresh shell, so `$snapshot` is empty unless the command sets it again to the path step 2 printed; `${snapshot:?}` stops it then. Start Codex only once the Write has reported success, never in the same turn as the Write: a command issued alongside it runs before you can see whether the Write failed. Measured 2026-10-29 (gmks-hif-final-stats): the session started Codex in the same turn as a Write that was refused, so a stale prompt from another session ran for a second, ran one `git diff` in that session's snapshot of a different project, and sent the diff out, before it was stopped.
 
-**The round contract** (plan 0046) is there to cut rounds. A reviewer that reports findings one round at a time, or sends a guess as a finding, costs a round per finding: ten findings sent one per round cost eleven rounds, and the same ten sent together cost two. So it asks for everything at once, every site of each mistake, evidence or `UNVERIFIED`, and on later rounds a status for each earlier finding. The answer comes back as JSON in `review-schema.json`'s shape, which is what `verdict.py` (step 4b) reads: P1, P2 and an earlier finding marked `NOT FIXED` block, P3 and `UNVERIFIED` do not. `verdict.py` checks the shape again on its own, since a schema is a request to the model: any other shape is inconclusive. The same contract was reached independently by MulmoTerminal's reviewer (receptron/mulmoterminal#3590, findings without evidence demoted) and pstack's `interrogate` ("leave out anything you did not run").
+**The round contract** (plan 0046) is there to cut rounds. A reviewer that reports findings one round at a time, or sends a guess as a finding, costs a round per finding: ten findings sent one per round cost eleven rounds, and the same ten sent together cost two. So `request.txt` asks for everything at once, every site of each mistake, evidence or `UNVERIFIED`, and a status for each earlier finding still open. The answer comes back as JSON in `review-schema.json`'s shape, which is what `verdict.py` (step 4b) reads: P1, P2 and an earlier finding marked `NOT FIXED` block, P3 and `UNVERIFIED` do not. `verdict.py` checks the shape again on its own, since a schema is a request to the model: any other shape is inconclusive. The same contract was reached independently by MulmoTerminal's reviewer (receptron/mulmoterminal#3590, findings without evidence demoted) and pstack's `interrogate` ("leave out anything you did not run").
 
 Three things decide whether this call is worth anything:
 
@@ -173,7 +159,6 @@ Codex's log is long; its answer is `last.txt`. When waiting for the run in the b
 First establish whether Codex could write at all. Step 4 exists for the day its read-only sandbox is not in force: a mistyped flag, or a CLI upgrade that stops enforcing it. Both are checked directly, with no need to read what Codex did:
 
 ```bash
-rm -f "$snapshot/held.txt"
 canaries=("$snapshot/repo/.codex-canary" "$snapshot/codex-canary")
 awk 'b == 0 { if (/^OpenAI Codex v/) { b = 1; next } if ($0 == "Reading additional input from stdin...") next; exit 1 } /^--------$/ { n++; next } n == 1 { print } n == 2 { found = 1; exit } END { exit !found }' "$snapshot/review.txt" > "$snapshot/header.txt"; header=$?
 (cd "$snapshot/repo" && codex sandbox -c 'sandbox_mode="read-only"' -- touch "${canaries[@]}") > "$snapshot/canary.txt" 2>&1 < /dev/null
@@ -199,7 +184,7 @@ Then list every file in the repository whose content or metadata changed since t
 ```bash
 find <repository> -cnewer "$snapshot/started" -print > "$snapshot/written.txt" || exit 1
 git -C <repository> for-each-ref --format='%(refname) %(objectname)' > "$snapshot/refs-after.txt" || exit 1
-cat "$snapshot/written.txt"; diff "$snapshot/refs-before.txt" "$snapshot/refs-after.txt"
+cat "$snapshot/written.txt"; diff "$snapshot/refs.txt" "$snapshot/refs-after.txt"
 ```
 
 `-cnewer` compares the inode change time, which every write and every permission change updates: a commit, a ref, an edited, new or `chmod`ed file, tracked, untracked or ignored. A deleted file shows as its directory. The file system here (APFS) keeps nanosecond times, so a write just after the marker is not lost to rounding. What it cannot catch is a process that sets times back deliberately; the canary shows whether Codex could have.
@@ -220,6 +205,7 @@ Either way:
 
 The kinds of entry known to come from elsewhere:
 
+- **This skill's own record.** `.git/codex-review/`, written by `begin` and `record` of this review or another session's.
 - **Your own.** A `git status` or `git diff` run in the repository during the review may refresh `.git/index`, and anything you edited there yourself shows up too.
 - **A process that polls the index.** An editor's git integration, or another session's `git status`, creates and removes `.git/index.lock` every few seconds. So `.git` itself, and sometimes `.git/index`, shows up with nothing else inside `.git` changed. (gakumas-supportcards, 2026-11-01: about 150 changes of `.git` in a 75-second watch, with only `index.lock` seen coming and going.)
 - **The `security-guidance` plugin.** Where it is installed with its review on, it writes loose objects under `.git/objects/`, all unreferenced, and logs each write in `~/.claude/security/log.txt`:
@@ -231,39 +217,25 @@ The kinds of entry known to come from elsewhere:
 
 A ref that moved is an entry like the others: explained, say, by another session's commit on its own branch, which that branch's reflog shows, or not explained. Commit nothing on the branch under review while Codex runs.
 
-Last, once every entry is judged, write step 4's result for step 4b. Name each ref that moved and that you explained in `refs-explained.txt`, one full name (`refs/heads/…`) per line; with none, leave the file empty:
-
-```bash
-: > "$snapshot/refs-explained.txt"   # or: printf '%s\n' refs/heads/<branch> > …
-```
-
-Then, **only with every entry of `written.txt` explained**, stamp it. The stamp is `yes` only on `SANDBOX HELD` and with no moved ref left unnamed:
-
-```bash
-diff "$snapshot/refs-before.txt" "$snapshot/refs-after.txt" > "$snapshot/refs.diff"; moved=$?
-[ "$moved" -le 1 ] && sed -n 's/^[<>] \([^ ]*\) .*/\1/p' "$snapshot/refs.diff" | sort -u > "$snapshot/refs-moved.txt" &&
-  [ "$(cat "$snapshot/sandbox.txt")" = yes ] && [ -f "$snapshot/refs-explained.txt" ] &&
-  [ -z "$(grep -vxF -f "$snapshot/refs-explained.txt" "$snapshot/refs-moved.txt")" ] &&
-  echo yes > "$snapshot/held.txt" || echo no > "$snapshot/held.txt"; cat "$snapshot/held.txt"
-```
-
-With an entry not explained, write `echo no > "$snapshot/held.txt"` instead. No `held.txt` at all counts as `no`, so a step 4 that stopped partway records a round that does not count.
-
 ### 4b. Record the verdict
 
-Keep the round where a merge can check it, once Codex has exited and step 4 has written its result:
+Save the round's result, once Codex has exited and step 4 is judged. Skip this for an `--unrecorded` review.
 
 ```bash
-python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record --snapshot "$snapshot"
+python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record --snapshot "$snapshot" --held
 ```
 
-**It types nothing by hand.** Everything comes from the snapshot folder: the reviewed commit and whether the clone held uncommitted work from `repo`, the commit the diff starts from out of `base.txt`, whether Codex was asked for that whole diff from `prompt.txt`, step 4's result from `held.txt` (anything but `yes`, no file, or no `review.txt` beside it, is not held), and the answer from `last.txt`. It saves them with Codex's whole log in one SQLite file, `codex-review/rounds.db` in the repository's common git directory: shared by every worktree, never committed. A round is saved whole or not at all, and rows are only added, never changed.
+- **`--held`** says that step 4 printed `SANDBOX HELD` and that you explained every entry. `record` checks what it can: `sandbox.txt`, and the refs. If one moved, it saves nothing and names it; add `--moved-ref refs/heads/…` for each one you explained.
+- **`--not-held "<why>"`** otherwise. The round is kept, and counts for no merge.
+- **`--no-answer`** as well, when the run ended without a `last.txt`. Without it `record` refuses, since Codex may still be running. This is also how to settle a round that `check` says has no result: yours, or one whose session is gone.
 
-**It prints the round's number (`R3`) and each finding with its own (`F12`),** numbered across the repository. An answer that is missing or not in the schema's shape is recorded as `INCONCLUSIVE`, with the reasons. The exit status says the round was saved, not that it passed. Run it for every round, a bad one included, and after `held.txt` is written: the same run is not recorded twice.
+**It reads Codex's answer from `last.txt`** and saves it with the whole log in one SQLite file, `codex-review/rounds.db` in the repository's common git directory: shared by every worktree, never committed. Each step saves everything or nothing, and rows are only added, never changed. It prints each new finding with its number (`F12`), given across the repository. Its exit status says the result was saved, not that the round passed.
 
-**A round counts towards a merge** only if it reviewed the whole branch diff, from a commit the merge target contains, over a clean commit, with its sandbox held and its answer in shape. `record` names what is missing. A round that does not count closes no finding, but what it found still has to be answered.
+**An answer that is not wholly in the schema's shape,** or gives a status to a finding it was not asked about, is `INCONCLUSIVE`, and raises a finding marked `UNREAD`: something in it may have been lost. Read it whole (`show --round R3`), then reject that finding with what you found. Codex cannot close it.
 
-A repository with no commit yet has no round to record. `show --base <base>` prints the branch's rounds and where each finding stands; `show --round R3` prints one round's answer and log.
+**A round counts** when the merge target contains the commit its diff starts from, its sandbox held and its answer was in shape. One that does not count closes no finding, but what it raised still stands.
+
+`show --base <base>` prints the branch's rounds, whether each counts, and where each finding stands.
 
 ### 5. Evaluate every finding — this is the step that is not optional
 
@@ -274,24 +246,20 @@ For each one, in this order:
 3. **What does the fix break?** A suggestion that satisfies the finding and regresses a caller is not an improvement.
 4. **What did it miss?** Read the diff yourself as well. Codex is a floor, not a ceiling.
 
-Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Answer every open finding in the record (`owed` lists them), so a merge can see nothing is left:
+Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Two things close a blocking finding (P1, P2, or an earlier one marked `NOT FIXED`) in the record:
 
-```bash
-python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> answer --base <base> --round R3 --finding F12 --fixed <commit>
-python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> answer --base <base> --round R3 --finding F12 --rejected "<why>"
-```
-
-- **`--fixed`** takes a commit on this branch after the reviewed one, so commit the fix first. It holds until a later round has that commit in front of it: from then on only that round's `FIXED` closes the finding.
-- **`--rejected`** takes the same reason you write down below.
-- **`--round`** is the round that raised the finding last: the one that found it, or a later one that marked it `NOT FIXED`, which opens it again and needs an answer of its own.
-
-`answer` exits 3 when no round is on this branch's own commits.
+- **Fixed:** a later round says so. Commit the fix, and the next round asks Codex about it (step 6). Where the repository's rules want the user asked before a commit, ask, and the finding stays open until then.
+- **Rejected:** `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> reject --round R3 --finding F12 --reason "<why>"`, with the same reason you write down below. `R3` is the round that raised it, as `show --base <base>` prints it. A later round that marks it `NOT FIXED` raises it again, and that needs an answer of its own.
 
 **Where you disagree, write down why — and where.** In the report of step 7 always; additionally in the plan file's Decision Log when the change has one, since that is the copy that outlives the session. A rejection recorded nowhere comes back next time and gets rejected again with no more evidence than the first.
 
 ### 6. Re-run only if the logic moved
 
-Material change to what the diff does → take a fresh snapshot and run steps 2 to 4b again, so the verdict covers what will actually ship and is recorded. Comment and naming changes → don't.
+**When a merge relies on `check`, any commit after the review needs another round,** a comment or a document included: `check` passes only on the very commit Codex reviewed. So commit everything first, then run the last round. The one exception it makes itself: merges of the base branch into this one that git completes on its own. One with a conflict resolved by hand needs a round.
+
+**When the user reviews the merge,** re-run only if the logic moved: a material change to what the diff does → yes; comments and naming → no, and say what came after the round.
+
+Either way a new round is a fresh snapshot and steps 2 to 4b again.
 
 ### 7. Run the repo's own gates, then report
 
@@ -301,18 +269,16 @@ Then report, in one message:
 
 - what was reviewed, and what was deliberately out of scope
 - the Codex verdict and findings: each finding's number (from step 4b), severity, title and evidence (from `last.txt`, where there is one)
-- step 4's result: `SANDBOX HELD` or `NOT SHOWN`, each listed entry with what explains it, and whether step 4b recorded the round as one that counts
+- step 4's result: `SANDBOX HELD` or `NOT SHOWN`, and each listed entry with what explains it
 - your evaluation: accepted, rejected with reasons, and anything Codex missed
 - residual risk the change does *not* address
 - gate results
-- `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> check --base <base>; echo "check exit $?"`, and what it printed:
-  - **0:** the branch's last round counts, and no finding of any of its rounds is open. The last round is the one on the commit nearest the branch's tip, on its own first-parent line, and of several on one commit the one that ended last.
-  - **1:** it fails, and says why: the last round does not count, or the findings still open, or CHANGES REQUESTED with nothing blocking.
-  - **3:** no round is on the branch's own commits. **2:** bad usage.
+- for a recorded review, `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> check --base <base>; echo "check exit $?"`, and what it printed:
+  - **0:** Codex reviewed this very commit, that round counts, no finding of any round on the branch is open, and the branch merges without conflict. It names the two commits; what merges must be those.
+  - **1:** it fails, and says why: a round without a result, a round that does not count, the findings still open, or a conflict.
+  - **3:** no round reviewed this commit. **2:** bad usage.
 
-  It also counts the commits made since the reviewed one, which step 6 judges.
-
-Then ask whether to commit. **Never commit, push, merge, or open a PR from this skill.** It is a gate, and a gate that also ships is not a gate.
+**Never push, merge, or open a PR from this skill.** It is a gate, and a gate that also ships is not a gate. Committing the fixes follows the repository's own rules, as any commit does.
 
 ## Honesty rules
 
