@@ -9,7 +9,8 @@ A project opts in with .agent-merge.json, committed on develop:
 verify is the project's whole gate, as a list of words, run at the root of a fresh checkout of the merged result, so it
 has to set up what it needs. ask lists further paths, a folder with its slash, whose change still takes the user's go.
 
-verify's own words that name a file are such paths too; list whatever else decides what it checks (a Makefile, say).
+verify's own words that name a file are such paths too, and so is the file its runner reads (RUNNERS); list whatever
+else decides what it checks.
 
 It stops at the first condition that does not hold, and says which:
 1. develop's own .agent-merge.json opts the project in. The branch's copy does not count.
@@ -17,10 +18,12 @@ It stops at the first condition that does not hold, and says which:
    on origin; and the branch is not itself a protected one.
 3. The user's go is not needed, or given: the repository origin pushes to is private, since a push to a public one
    publishes; and the merge changes none of ASK or the project's own. Otherwise --job names the
-   job in which the user approved it: one to approve, which holds up issue N.
+   job in which the user approved it: one to approve, which holds up issue N and names the branch's
+   commit in its title, by its first 12 characters.
 4. No open issue, a job for the user included, blocks issue N.
 5. verdict.py check passes: the review read all that would merge, and nothing is left to fix.
-6. verify passes on the merge commit itself, made apart from any branch, and leaves no tracked file changed.
+6. verify passes on the merge commit itself, made apart from any branch, and leaves no tracked file changed. Nothing of
+   the branch runs before this, a hook included.
 7. 2 to 5 still hold after verify, which can take long.
 Then develop moves to that very commit, and is pushed. With --dry-run it stops before that.
 
@@ -38,7 +41,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # -I leaves this file's folder off
 import verdict
-from verdict import Refused, commit, git
+from verdict import Refused, answers, commit, git
 
 INTO = "develop"
 PROTECTED = ("main", "master", "develop")
@@ -46,6 +49,10 @@ CONFIG = ".agent-merge.json"
 # Where a name in a path says that the change is to what guards the work, or to secrets. A folder ends in a slash.
 ASK = (CONFIG, ".claude/", ".github/", ".githooks/", ".husky/", "git-hooks/", "secrets/", "CLAUDE.md", "AGENTS.md",
        ".mcp.json", ".gitattributes", ".gitmodules", "CODEOWNERS")
+
+RUNNERS = {"make": "Makefile", "just": "justfile", "tox": "tox.ini", "nox": "noxfile.py", "cargo": "Cargo.toml",
+           **dict.fromkeys(("uv", "pytest"), "pyproject.toml"),
+           **dict.fromkeys(("npm", "npx", "pnpm", "yarn", "bun"), "package.json")}
 
 
 def gh(repo: str, *args: str) -> str:
@@ -116,27 +123,33 @@ def merge(args: argparse.Namespace) -> int:
     if args.branch in PROTECTED:
         raise Refused(f"{args.branch} is a protected branch, not a feature branch")
     rev = tip(place, args.branch)
-    if verdict.merged_tree(place, base, rev) is None:
+    clean, tree = answers(place, "merge-tree", "--write-tree", base, rev)
+    if not clean:
         raise Refused(f"{args.branch} conflicts with {INTO}: merge {INTO} into it first")
+    merged = git(place, "commit-tree", tree, "-p", base, "-p", rev, "-m",
+                 f"Merge branch '{args.branch}' into {INTO} (#{args.issue})")
+    allowed(args, place, base, rev, merged, config)
 
     with tempfile.TemporaryDirectory() as folder:
         tried = os.path.join(os.path.realpath(folder), "merged")
-        git(place, "worktree", "add", "--quiet", "--detach", tried, base)
+        git(place, "worktree", "add", "--quiet", "--detach", tried, merged)
         try:
-            git(tried, "merge", "--quiet", "--no-ff", "-m", f"Merge branch '{args.branch}' into {INTO} (#{args.issue})", rev)
-            merged = commit(tried, "HEAD")
-            allowed(args, place, base, rev, merged, config)  # before any of the branch's code runs, and its time is spent
             verify(tried, merged, config["verify"])
         finally:
             git(place, "worktree", "remove", "--force", tried)
     git(place, "fetch", "--quiet", "--prune", "origin")
+    said = allowed(args, place, base, rev, merged, config)
     if (tip(place, INTO), tip(place, args.branch)) != (base, rev):
         raise Refused(f"{INTO} or {args.branch} moved while verify ran: run this again")
-    said = allowed(args, place, base, rev, merged, config)
+    if git(place, "branch", "--show-current") != INTO:
+        raise Refused(f"{place} is no longer on {INTO}")
     if args.dry_run:
         print(f"{said}\nwould merge {args.branch} as {merged[:12]}")
         return 0
     git(place, "merge", "--quiet", "--ff-only", merged)  # stops if work there is in the way
+    if commit(place, f"refs/heads/{INTO}") != merged:
+        print(f"merged here, NOT pushed: {INTO} has moved on from {merged[:12]}, which is what was tested", file=sys.stderr)
+        return 3
     print(f"{said}\nmerged {args.branch} into {INTO}: {merged[:12]}")
     push = subprocess.run(["git", "-C", place, "push", "--quiet", "origin", f"refs/heads/{INTO}:refs/heads/{INTO}"],
                           capture_output=True, text=True)
@@ -155,17 +168,20 @@ def allowed(args: argparse.Namespace, place: str, base: str, rev: str, merged: s
         place, "api", "--paginate", f"repos/{name}/issues/{args.issue}/dependencies/blocked_by", "--jq",
         '.[] | "\\(.number) \\(.state) \\(.title)"').splitlines()]
     changed = {path for path in git(place, "diff", "--no-renames", "--name-only", "-z", base, merged).split("\0") if path}
-    reasons = [f"it changes {path}" for path in touched(changed, config["ask"] + config["verify"])]
+    reasons = [f"it changes {path}" for path in touched(changed, config["ask"] + [
+        name for word in config["verify"] for name in (os.path.normpath(word), RUNNERS.get(os.path.basename(word))) if name])]
     if visibility != "PRIVATE":
         reasons.append(f"{name} is not private, so the push publishes")
     if reasons:
         why = "it takes the user's go: " + "; ".join(reasons)
         if args.job is None:
-            raise Refused(f"{why}. File a job to approve it, holding up #{args.issue}, and give it with --job")
+            raise Refused(f"{why}. File a job to approve it, holding up #{args.issue} and naming {rev[:12]} in its title, and"
+                          " give it with --job")
         job = verdict.job_state(place, args.job)
-        if (job["kind"], job["answer"]) != ("approve", "approve") or str(args.job) not in [number for number, *_ in holds]:
+        if (job["kind"], job["answer"]) != ("approve", "approve") or not any(
+                number == str(args.job) and rev[:12] in title for number, _, title in holds):
             raise Refused(f"{why}. Job #{args.job} is not the user's approval of #{args.issue}: it is a job to"
-                          f" {job['kind']}, answered {job['answer']}, and has to hold up that issue")
+                          f" {job['kind']}, answered {job['answer']}, and has to hold up that issue and name the commit, {rev[:12]}, in its title")
     waits = [f"#{number} {title}" for number, state, title in holds if state == "open"]
     if waits:
         raise Refused(f"#{args.issue} waits for " + "; ".join(waits))

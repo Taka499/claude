@@ -12,6 +12,7 @@ from test_verdict import ENV, HERE, LGTM, P1, finding, message
 
 # Answers from $STATE: the repository's visibility, and what blocks the issue.
 GH = """#!/bin/sh
+[ -e "$STATE/late" ] && sh "$STATE/late"
 case "$1 $2" in
   "repo view") [ "$3" = "$ORIGIN" ] && echo "o/r $(cat "$STATE/visibility")";;
   "issue view") exit 0;;
@@ -164,7 +165,9 @@ class Merging(test_verdict.Case):
                           ("10", "answered None"), ("11", "a job to decide, answered approve"), ("7", "a job to approve, answered approve, and has to hold up that issue")):
             self.merge_it(1, f"Job #{job} is not the user's approval of #79: it is ", "--job", job)
             self.merge_it(1, said, "--job", job)
-        self.write(self.temp, "blocked", "7 closed merge it?\n")
+        self.write(self.temp, "blocked", "7 closed merge it at 0123456789ab?\n")
+        self.merge_it(1, "name the commit, ", "--job", "7")
+        self.write(self.temp, "blocked", f"7 closed merge it at {self.git('rev-parse', 'feat')[:12]}?\n")
         self.merge_it(0, "with the user's go in job #7", "--job", "7")
 
     def test_what_only_looks_like_it_needs_no_go(self):
@@ -218,6 +221,39 @@ class Merging(test_verdict.Case):
         self.ready()
         self.merge_it(1, "it changes tools/verify.sh")
 
+    def test_what_a_runner_reads_decides_the_gate_too(self):
+        """Codex round 2 of plan 0047: `make check` is what the Makefile says, and ./x is x."""
+        os.makedirs(os.path.join(self.repo, "tools"))
+        for verify, path in ((["make", "check"], "Makefile"), (["npm", "test"], "package.json"),
+                             (["./tools/verify.sh"], "tools/verify.sh")):
+            with self.subTest(path):
+                self.opt_in({"verify": verify, "ask": []})
+                self.git("switch", "-q", "-C", "feat", "develop")
+                self.commit("an easier gate", **{path: "check:\n\ttrue\n"})
+                self.git("push", "-q", "-f", "origin", "develop", "feat")
+                self.merge_it(1, f"it changes {path}")
+
+    def test_no_hook_of_the_branch_runs_before_the_review_is_finished(self):
+        self.git("config", "core.hooksPath", ".githooks")
+        os.makedirs(os.path.join(self.repo, ".githooks"))
+        for name in ("pre-merge-commit", "post-merge", "post-checkout", "commit-msg"):
+            self.write(os.path.join(self.repo, ".githooks"), name, f"#!/bin/sh\ntouch {self.temp}/ran\n")
+            os.chmod(os.path.join(self.repo, ".githooks", name), 0o700)
+            self.git("add", os.path.join(".githooks", name))
+        self.git("commit", "-q", "--no-verify", "-m", "hooks")
+        self.push()
+        self.git("switch", "-q", "develop")
+        if os.path.exists(os.path.join(self.temp, "ran")):
+            os.remove(os.path.join(self.temp, "ran"))
+        self.merge_it(1, "it changes .githooks/")
+        self.assertFalse(os.path.exists(os.path.join(self.temp, "ran")))
+
+    def test_a_checkout_that_leaves_develop_at_the_last_moment(self):
+        late = f"git -C {self.repo} switch -q --detach develop"
+        self.opt_in({"verify": ["sh", "-c", f"echo '{late}' > \"$STATE/late\""], "ask": []})
+        self.ready()
+        self.merge_it(1, "is no longer on develop")
+
     def test_a_public_repository_publishes(self):
         self.ready()
         self.write(self.temp, "visibility", "PUBLIC\n")
@@ -238,6 +274,16 @@ class Merging(test_verdict.Case):
                 self.opt_in({"verify": verify, "ask": []})
                 self.push()
                 self.merge_it(1, text)
+
+    def test_a_commit_made_right_after_is_not_pushed(self):
+        self.ready()
+        hook = os.path.join(self.repo, ".git", "hooks")
+        os.makedirs(hook, exist_ok=True)
+        self.write(hook, "post-merge", "#!/bin/sh\ngit commit -q --allow-empty -m 'not tested'\n")
+        os.chmod(os.path.join(hook, "post-merge"), 0o700)
+        there = self.git("rev-parse", "develop", repo=self.origin)
+        self.merge_it(3, "merged here, NOT pushed: develop has moved on")
+        self.assertEqual(self.git("rev-parse", "develop", repo=self.origin), there)
 
     def test_a_push_that_fails_is_said(self):
         self.ready()

@@ -332,7 +332,7 @@ Only in a project whose `develop` holds `.agent-merge.json`, with `develop` chec
 python3 -I ~/.claude/skills/codex-review/merge.py --repo <repository> --branch <branch> --issue <N>
 ```
 
-It checks every condition and stops at the first that fails; its docstring lists them, and the two settings a project gives. `--dry-run` checks all of them and merges nothing. Where it says the merge takes the user's go, file a job to approve it (`task-board`, `ask --kind approve --holds-up <N>`), and pass `--job <N>` once they have. The project opts in through a merge the user approves.
+It checks every condition and stops at the first that fails; its docstring lists them, and the two settings a project gives. `--dry-run` checks all of them and merges nothing. Where it says the merge takes the user's go, file a job to approve it (`task-board`, `ask --kind approve --holds-up <N>`, with the commit's first 12 characters in its title), and pass `--job <N>` once they have. The project opts in through a merge the user approves.
 
 ## Honesty rules
 
