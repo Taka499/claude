@@ -2,8 +2,8 @@
 
     verdict.py --repo R begin --snapshot DIR --base BASE
         step 2, just before Codex runs: register the round (R3) and write DIR/request.txt, the fixed part of its prompt
-    verdict.py --repo R begin --snapshot DIR --unrecorded HOW
-        the same request for a review no merge relies on, HOW saying how to see the change; nothing is registered
+    verdict.py --repo R begin --snapshot DIR (--uncommitted [--only PATH...] | --base BASE --only PATH...)
+        the same request for a review no merge relies on: the work not committed yet, or some paths; none is registered
     verdict.py --repo R record --snapshot DIR (--held [--moved-ref REF]... | --not-held WHY) [--no-answer]
         step 4b: save the round's result; prints its findings with their numbers (F12)
     verdict.py --repo R raise --round R3 --severity P1 --title T --evidence E --fix F
@@ -53,11 +53,13 @@ import datetime
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import urllib.parse
+from typing import TextIO
 
 SEVERITIES = ("P1", "P2", "P3", "UNVERIFIED")
 STATES = ("FIXED", "NOT FIXED", "FIXED DIFFERENTLY")
@@ -436,22 +438,34 @@ def in_full(db: sqlite3.Connection, item: dict) -> str:
 
 # The steps
 
+def claim(snapshot: str) -> TextIO:
+    """The request file, opened by the first begin in a snapshot and refused to any other."""
+    try:
+        return open(os.path.join(snapshot, "request.txt"), "x", encoding="utf-8")
+    except FileExistsError:
+        raise Refused("this snapshot already has its request: take a fresh one for another run") from None
+
+
 def cmd_begin(args: argparse.Namespace) -> int:
     snapshot = os.path.realpath(args.snapshot)
     clone = os.path.join(snapshot, "repo")
     if not os.path.isdir(snapshot):
         raise Refused(f"there is no snapshot folder {snapshot}")
-    if os.path.exists(os.path.join(snapshot, "request.txt")):
-        raise Refused("this snapshot already has its request: take a fresh one for another run")
-    if args.unrecorded is not None:
-        where = clone if os.path.isdir(clone) else os.path.realpath(args.repo)
-        how, earlier, said = args.unrecorded, NO_EARLIER, "a review no merge can rely on; nothing is registered"
+    only = f" -- {shlex.join(args.only)}" if args.only else ""
+    where, earlier, said, db = clone, NO_EARLIER, "a review no merge can rely on; nothing is registered", None
+    if args.uncommitted:
+        against = [" HEAD"]
+        if not os.path.isdir(clone):  # a repository with no commit, reviewed in place
+            where, against = os.path.realpath(args.repo), [" --cached", ""]
+        commands = ["git status --short --untracked-files=all", *(DIFF + what for what in against)]
+        how = ", ".join(f"`{command}{only}`" for command in commands) + ", and each untracked file the first one lists"
+        request = claim(snapshot)
     else:
         head, target = commit(clone, "HEAD"), commit(args.repo, args.base)
         commit(args.repo, head)  # the reviewed commit must be one of this repository's
         if git(clone, "status", "--porcelain", "--untracked-files=all"):
             raise Refused("the snapshot holds uncommitted work, which is not what merges: commit it first, or begin"
-                          " with --unrecorded")
+                          " with --uncommitted")
         if is_ancestor(args.repo, head, target):
             raise Refused(f"{args.base} already contains {head[:12]}: there is nothing to review")
         bases = merge_bases(args.repo, target, head)
@@ -460,26 +474,29 @@ def cmd_begin(args: argparse.Namespace) -> int:
                           f" merge: merge {args.base} into the branch first")
         base = bases[0]
         # Codex is to run this in the clone, under the same settings: one that breaks it stops the round here.
-        diff = subprocess.run(["git", "-C", clone, *DIFF.split()[1:], "--raw", "--patch", f"{base}...{head}"],
-                              capture_output=True, text=True, errors="replace", check=True).stdout
+        diff = subprocess.run(["git", "-C", clone, *DIFF.split()[1:], "--raw", "--patch", f"{base}...{head}", "--",
+                               *args.only], capture_output=True, text=True, errors="replace", check=True).stdout
         if re.search(r"^:(160000|[0-9]+ 160000) ", diff, re.M):
             raise Refused("the branch changes a submodule, and the snapshot does not hold a submodule's commits: a"
                           " person has to review this merge")
-        db = open_record(args.repo, write=True)
-        number = db.execute("insert into round (begun, snapshot, head, base) values (?, ?, ?, ?)",
-                            (now(), snapshot, head, base)).lastrowid
-        rounds = rounds_of(db, args.repo, target, head)
-        asked = [item for item in standing(db, rounds, None) if item["open"] and item["severity"] != "UNREAD"]
-        db.executemany("insert into offered values (?, ?, ?)",
-                       [(number, item["id"], raised) for item in asked for raised in item["open"]])
-        where, how = clone, f"`{DIFF} {base}...{head}`, the whole of it"
-        earlier = EARLIER + "\n".join(in_full(db, item) for item in asked) if asked else NO_EARLIER
-        said = f"round R{number} on {head[:12]}, from {base[:12]}; earlier findings asked about: {len(asked)}"
-    for name, text in (("request.txt", REQUEST.format(where=where, how=how, earlier=earlier)),
-                       ("refs.txt", refs(args.repo) + "\n"), ("started", "")):
+        how = f"`{DIFF} {base}...{head}{only}`" + ("" if only else ", the whole of it")
+        request = claim(snapshot)
+        if not only:
+            db = open_record(args.repo, write=True)
+            number = db.execute("insert into round (begun, snapshot, head, base) values (?, ?, ?, ?)",
+                                (now(), snapshot, head, base)).lastrowid
+            rounds = rounds_of(db, args.repo, target, head)
+            asked = [item for item in standing(db, rounds, None) if item["open"] and item["severity"] != "UNREAD"]
+            db.executemany("insert into offered values (?, ?, ?)",
+                           [(number, item["id"], raised) for item in asked for raised in item["open"]])
+            earlier = EARLIER + "\n".join(in_full(db, item) for item in asked) if asked else NO_EARLIER
+            said = f"round R{number} on {head[:12]}, from {base[:12]}; earlier findings asked about: {len(asked)}"
+    with request:
+        request.write(REQUEST.format(where=where, how=how, earlier=earlier))
+    for name, text in (("refs.txt", refs(args.repo) + "\n"), ("started", "")):
         with open(os.path.join(snapshot, name), "w", encoding="utf-8") as handle:
             handle.write(text)
-    if args.unrecorded is None:
+    if db:
         db.execute("commit")
     print(f"began {said}")
     return 0
@@ -645,7 +662,8 @@ def main(argv: list[str] | None = None) -> int:
     for step in (begin, record):
         step.add_argument("--snapshot", required=True, help="the review's snapshot folder")
     scope = begin.add_mutually_exclusive_group(required=True)
-    scope.add_argument("--unrecorded", type=said, metavar="HOW", help="how to see a change no merge relies on")
+    scope.add_argument("--uncommitted", action="store_true", help="the work not committed yet; nothing is registered")
+    begin.add_argument("--only", nargs="+", default=[], metavar="PATH", help="these paths; nothing is registered")
     sandbox = record.add_mutually_exclusive_group(required=True)
     sandbox.add_argument("--held", action="store_true", help="step 4 said SANDBOX HELD, and you explained every write")
     sandbox.add_argument("--not-held", type=said, metavar="WHY")

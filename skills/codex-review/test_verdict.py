@@ -358,21 +358,30 @@ class WhatARoundReviewed(Case):
         self.commit("more")
         self.expect(1, "2 merge bases", "begin", "--snapshot", self.clone(), "--base", "develop")
 
-    def test_unrecorded_reviews_get_the_request_and_no_round(self):
+    def test_reviews_no_merge_relies_on_get_the_request_and_no_round(self):
         """Uncommitted work, some paths, a repository with no commit: the same prompt, and nothing to merge on."""
-        snapshot = self.clone()
-        self.write(os.path.join(snapshot, "repo"), "fix.txt", "only in the working tree")
-        self.expect(0, "nothing is registered", "begin", "--snapshot", snapshot, "--unrecorded", "`git diff HEAD`")
-        with open(os.path.join(snapshot, "request.txt")) as handle:
-            self.assertIn("To see it: `git diff HEAD`.", handle.read())
+        diff = "git diff --ignore-submodules=none --no-ext-diff --no-textconv"
+        status = "git status --short --untracked-files=all"
+        fork, head = self.git("merge-base", "develop", "feat"), self.git("rev-parse", "feat")
+        unborn = tempfile.mkdtemp(dir=self.temp)
+        subprocess.run(["git", "init", "-q", unborn], env=ENV, check=True)
+        for repo, scope, how in (
+                (self.repo, ["--uncommitted"], f"`{status}`, `{diff} HEAD`, and each"),
+                (self.repo, ["--uncommitted", "--only", "a b", "c"],
+                 f"`{status} -- 'a b' c`, `{diff} HEAD -- 'a b' c`, and each"),
+                (self.repo, ["--base", "develop", "--only", "c"], f"`{diff} {fork}...{head} -- c`. Read"),
+                (unborn, ["--uncommitted"], f"`{status}`, `{diff} --cached`, `{diff}`, and each")):
+            with self.subTest(scope=scope, repo=repo):
+                snapshot = self.clone() if repo == self.repo else tempfile.mkdtemp(dir=self.temp)
+                result = self.verdict("begin", "--snapshot", snapshot, *scope, repo=repo)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertIn("nothing is registered", result.stdout)
+                with open(os.path.join(snapshot, "request.txt")) as handle:
+                    request = handle.read()
+                self.assertIn(f"To see it: {how}", request)
+                self.assertIn(os.path.realpath(repo if repo == unborn else os.path.join(snapshot, "repo")), request)
         self.finish(snapshot, LGTM, code=1, text="no round was begun")
         self.check(3)
-        unborn, folder = tempfile.mkdtemp(dir=self.temp), tempfile.mkdtemp(dir=self.temp)
-        subprocess.run(["git", "init", "-q", unborn], env=ENV, check=True)
-        result = self.verdict("begin", "--snapshot", folder, "--unrecorded", "`git diff --cached`", repo=unborn)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        with open(os.path.join(folder, "request.txt")) as handle:
-            self.assertIn(os.path.realpath(unborn), handle.read())
 
 
 class HowARoundEnded(Case):
@@ -675,11 +684,11 @@ class WhatStaysOpen(Case):
     def test_a_snapshot_has_one_request(self):
         """Codex round 12: a partial review begun in a round's snapshot replaced its request, and passed as that round."""
         recorded = self.begin()
-        self.expect(1, "take a fresh one", "begin", "--snapshot", recorded, "--unrecorded", "`git diff -- one.txt`")
+        self.expect(1, "take a fresh one", "begin", "--snapshot", recorded, "--uncommitted", "--only", "one.txt")
         with open(os.path.join(recorded, "request.txt")) as handle:
             self.assertNotIn("one.txt", handle.read())
         partial = self.clone()
-        self.expect(0, "nothing is registered", "begin", "--snapshot", partial, "--unrecorded", "`git diff -- one.txt`")
+        self.expect(0, "nothing is registered", "begin", "--snapshot", partial, "--base", "develop", "--only", "one.txt")
         self.expect(1, "take a fresh one", "begin", "--snapshot", partial, "--base", "develop")
         self.finish(recorded, LGTM)
         self.check(0)

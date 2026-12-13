@@ -112,28 +112,21 @@ Then, with the snapshot complete and just before Codex runs, begin the round. Fo
 python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> begin --snapshot "$snapshot" --base <base>
 ```
 
-For any other scope, say how to see the change, and nothing is recorded:
+For uncommitted work, a repository with no commit yet included, nothing is recorded:
 
 ```bash
-python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> begin --snapshot "$snapshot" --unrecorded '<how to see it>'
+python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> begin --snapshot "$snapshot" --uncommitted
 ```
 
-`<how to see it>`, backticks included, is one of:
-
-- **uncommitted work:** `` `git status --short`, `git diff --ignore-submodules=none --no-ext-diff --no-textconv HEAD`, and each untracked file ``
-- **some paths of it:** `` `git status --short -- <paths>`, `git diff --ignore-submodules=none --no-ext-diff --no-textconv HEAD -- <paths>`, and each untracked file among them ``
-- **some paths of a branch:** `` `git diff --ignore-submodules=none --no-ext-diff --no-textconv <commit> HEAD -- <paths>` ``, with `<commit>` from `git -C <repository> merge-base <base> "$(git -C "$snapshot/repo" rev-parse HEAD)"`: the snapshot knows no branch names, and may lack the base's newest commits
-- **a repository with no commit yet:** `` `git status --short`, `git diff --ignore-submodules=none --no-ext-diff --no-textconv --cached`, `git diff --ignore-submodules=none --no-ext-diff --no-textconv`, and each untracked file ``
-
-The flags show what a repository's own settings can hide from `git diff`: a submodule's new commit, or a file an external diff program or a text conversion stands in for. The request of a recorded round has them too.
+Either form takes `--only <path> <path>…`, paths from the repository's root, to review those alone. Nothing is recorded then either.
 
 What `begin` does, once for each snapshot: for another scope, or after an interruption, take a fresh one. It refuses a branch that changes a submodule, whose commits the snapshot does not hold: a person has to review that merge.
 
-- **It writes `request.txt`, the fixed part of the prompt:** the diff to read, from the commit where the branch leaves the base to its tip; the contract of step 3; and every blocking finding any round of the branch raised and you have not rejected, with its evidence, each to be given a status. Those already fixed are among them, so that a fix undone since is seen. So the diff on record is the diff Codex was asked for, and no earlier finding is left out.
-- **With `--base`, it registers the round (`R3`)** in the repository's record (step 4b). From then on no merge passes until the round has a result, so a run that finds something and is interrupted before step 4b is not forgotten.
+- **It writes `request.txt`, the fixed part of the prompt:** the commands that show the change, with options for what a repository's own settings could hide; the contract of step 3; and every blocking finding any round of the branch raised and you have not rejected, with its evidence, each to be given a status. Those already fixed are among them, so that a fix undone since is seen. So the diff on record is the diff Codex was asked for, and no earlier finding is left out.
+- **With `--base` and no `--only`, it registers the round (`R3`)** in the repository's record (step 4b). From then on no merge passes until the round has a result, so a run that finds something and is interrupted before step 4b is not forgotten.
 - **It notes the repository's refs and the time,** for step 4. It comes last, so that step 4 lists only what was written while Codex ran. The clone has `--no-hardlinks` for the same reason: a hard link updates the change time of the repository's own object files, so a review beginning now would show up in step 4 of one already running.
 
-**A repository with no commit yet** has no `HEAD` to clone: `rev-parse --verify HEAD` stops the first block with the message above, and `git -C <repository> rev-list -n 1 --all` printing nothing confirms it. Review it in place instead: skip the clone and the copy, begin with `--unrecorded` and its form above, run Codex from `<repository>` itself wherever step 3 has `"$snapshot/repo"`, and say in the report that no snapshot was used. In step 4, set `canaries=("$snapshot/codex-canary")` and run the canary from `"$snapshot"` instead of `"$snapshot/repo"`: never point a canary into the repository. The block then expects one refusal.
+**A repository with no commit yet** has no `HEAD` to clone: `rev-parse --verify HEAD` stops the first block with the message above, and `git -C <repository> rev-list -n 1 --all` printing nothing confirms it. Review it in place instead: skip the clone and the copy, begin with `--uncommitted`, run Codex from `<repository>` itself wherever step 3 has `"$snapshot/repo"`, and say in the report that no snapshot was used. In step 4, set `canaries=("$snapshot/codex-canary")` and run the canary from `"$snapshot"` instead of `"$snapshot/repo"`: never point a canary into the repository. The block then expects one refusal.
 
 ### 3. Run Codex
 
@@ -237,7 +230,7 @@ A ref that moved shows as its file under `.git/refs` or as `.git/packed-refs`, a
 
 ### 4b. Record the verdict
 
-Save the round's result, once Codex has exited and step 4 is judged. Skip this for an `--unrecorded` review.
+Save the round's result, once Codex has exited and step 4 is judged. Skip this for a review that `begin` did not register.
 
 ```bash
 python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record --snapshot "$snapshot" --held
@@ -270,7 +263,7 @@ For each one, in this order:
 3. **What does the fix break?** A suggestion that satisfies the finding and regresses a caller is not an improvement.
 4. **What did it miss?** Read the diff yourself as well. Codex is a floor, not a ceiling.
 
-Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Two things close a blocking finding (P1, P2, or an earlier one marked `NOT FIXED`) in the record. An `--unrecorded` review has no record, so there you only fix it, or write down why not (below).
+Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Two things close a blocking finding (P1, P2, or an earlier one marked `NOT FIXED`) in the record. A review that was not registered has no record, so there you only fix it, or write down why not (below).
 
 - **Fixed:** the round `check` relies on says so. Commit the fix, and the next round asks Codex about it (step 6). Where the repository's rules want the user asked before a commit, ask, and the finding stays open until then.
 - **Rejected:** `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> reject --finding F12 --round R3 --reason "<why>"`, with the same reason you write down below. Name every round that raised it, on another branch too, as `show --base <base>` prints them, with one `--round` each, once you have read what each says. If one was recorded meanwhile, the step refuses and names it. No later round is asked about a rejected finding. One found anew, under a new number, needs its own.
@@ -294,7 +287,7 @@ Whatever the project's `CLAUDE.md` names — build, lint, typecheck, tests. Do n
 Then report, in one message:
 
 - what was reviewed, and what was deliberately out of scope
-- the Codex verdict, as `record` printed it: `INCONCLUSIVE` is not an LGTM, whatever `last.txt` says. For an `--unrecorded` review, read it in `last.txt`, and call it inconclusive if the answer is missing or not in the shape of `review-schema.json`
+- the Codex verdict, as `record` printed it: `INCONCLUSIVE` is not an LGTM, whatever `last.txt` says. For a review that was not registered, read it in `last.txt`, and call it inconclusive if the answer is missing or not in the shape of `review-schema.json`
 - its findings: each finding's severity, title and evidence, from `last.txt`, where there is one, and its number from step 4b, where the review is recorded
 - step 4's result: `SANDBOX HELD` or `NOT SHOWN`, and each listed entry with what explains it
 - your evaluation: accepted, rejected with reasons, and anything Codex missed

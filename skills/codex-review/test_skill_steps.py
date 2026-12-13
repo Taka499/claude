@@ -92,7 +92,7 @@ class Steps(unittest.TestCase):
         main, self.repo = self.repo, os.path.join(self.temp, "linked")
         subprocess.run(["git", "-C", main, "worktree", "add", "-q", "-b", "feat", self.repo], env=self.env, check=True)
         snapshot = self.step("git clone -q --no-hardlinks").strip()
-        self.step("--unrecorded", snapshot=snapshot)
+        self.step("--uncommitted", snapshot=snapshot)
         self.commit("written by Codex")
         listed = self.step("-cnewer", snapshot=snapshot).splitlines()
         self.assertIn(os.path.join(main, ".git/refs/heads/feat"), listed)
@@ -109,7 +109,7 @@ class Steps(unittest.TestCase):
         snapshot = self.step("git clone -q --no-hardlinks").strip()
         self.step("uncommitted.patch", snapshot=snapshot)
         self.assertTrue(os.path.exists(os.path.join(snapshot, "repo", "new.txt")))
-        self.assertIn("nothing is registered", self.step("--unrecorded", snapshot=snapshot))
+        self.assertIn("nothing is registered", self.step("--uncommitted", snapshot=snapshot))
         self.intent(snapshot)
         self.step("codex exec --sandbox read-only -c", snapshot=snapshot, ANSWER="{}")
         self.step("sandbox_mode=", snapshot=snapshot)
@@ -169,7 +169,7 @@ class Steps(unittest.TestCase):
         real, self.repo = self.repo, os.path.join(self.temp, "link")
         os.symlink(real, self.repo)
         snapshot = self.step("git clone -q --no-hardlinks").strip()
-        self.step("--unrecorded", snapshot=snapshot)
+        self.step("--uncommitted", snapshot=snapshot)
         self.step("git clone -q --no-hardlinks")  # another review begins
         with open(os.path.join(real, "new.txt"), "w") as handle:
             handle.write("x")
@@ -194,7 +194,7 @@ class Steps(unittest.TestCase):
     def test_a_repository_with_no_commit_still_gets_its_folder(self):
         out = self.step("git clone -q --no-hardlinks", code=1).splitlines()
         self.assertTrue(os.path.isdir(out[0]), out)
-        self.step("--unrecorded", snapshot=out[0])
+        self.step("--uncommitted", snapshot=out[0])
 
     def test_a_lost_snapshot_variable_stops_the_run(self):
         self.step("codex exec --sandbox read-only -c", code=1 if SHELL.endswith("zsh") else 127, ANSWER="{}")
