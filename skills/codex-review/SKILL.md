@@ -113,12 +113,12 @@ python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> begin --
 
 - **uncommitted work:** `` `git status --short`, `git diff HEAD`, and each untracked file ``
 - **some paths of it:** `` `git status --short -- <paths>`, `git diff HEAD -- <paths>`, and each untracked file among them ``
-- **some paths of a branch:** `` `git diff <commit>...HEAD -- <paths>` ``, with `<commit>` from `git -C <repository> rev-parse <base>`: the snapshot knows no branch names
+- **some paths of a branch:** `` `git diff <commit> HEAD -- <paths>` ``, with `<commit>` from `git -C <repository> merge-base <base> HEAD`: the snapshot knows no branch names, and may lack the base's newest commits
 - **a repository with no commit yet:** `` `git status --short`, `git diff --cached`, `git diff`, and each untracked file ``
 
 What `begin` does:
 
-- **It writes `request.txt`, the fixed part of the prompt:** the diff to read, named by two commits; the contract of step 3; and every blocking finding any round of the branch raised and you have not rejected, each to be given a status. Those already fixed are among them, so that a fix undone since is seen. So the diff on record is the diff Codex was asked for, and no earlier finding is left out.
+- **It writes `request.txt`, the fixed part of the prompt:** the diff to read, from the commit where the branch leaves the base to its tip; the contract of step 3; and every blocking finding any round of the branch raised and you have not rejected, with its evidence, each to be given a status. Those already fixed are among them, so that a fix undone since is seen. So the diff on record is the diff Codex was asked for, and no earlier finding is left out.
 - **With `--base`, it registers the round (`R3`)** in the repository's record (step 4b). From then on no merge passes until the round has a result, so a run that finds something and is interrupted before step 4b is not forgotten.
 - **It notes the repository's refs and the time,** for step 4. It comes last on purpose: cloning a local repository hard-links its object files, which updates their change time, so an earlier marker would list the clone's own work.
 
@@ -233,13 +233,19 @@ python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> record -
 
 - **`--held`** says that step 4 printed `SANDBOX HELD` and that you explained every entry. `record` checks what it can: `sandbox.txt`, `written.txt`, and the refs. If one moved, it saves nothing and names it; add `--moved-ref refs/heads/…` for each one you explained.
 - **`--not-held "<why>"`** otherwise. The round is kept, and counts for no merge.
-- **`--no-answer`** as well, when the run ended without a `last.txt`. Without it `record` refuses, since Codex may still be running. This is also how to settle a round that `check` says has no result: yours, or one whose session is gone.
+- **`--no-answer`** as well, when the run ended without a `last.txt`. Without it `record` refuses, since Codex may still be running. This is also how to settle a round that `check` says has no result: yours, or one whose session is gone. If it left a log, the round raises `UNREAD` (below), since Codex may have named a finding before it stopped.
 
 **It reads Codex's answer from `last.txt`** and saves it with the whole log in one SQLite file, `codex-review/rounds.db` in the repository's common git directory: shared by every worktree, never committed. Each step saves everything or nothing, and rows are only added, never changed. It prints each new finding with its number (`F12`), given across the repository. Its exit status says the result was saved, not that the round passed.
 
-**An answer that is not wholly in the schema's shape,** or gives a status to a finding it was not asked about, is `INCONCLUSIVE`, and raises a finding marked `UNREAD`, which Codex is never asked about: something in the answer may have been lost. Read it whole with `show --round R3`. A blocking finding in it that `record` did not print is nowhere else on record, so leave `UNREAD` open until that one is fixed, or is in a later round's findings, or turns out not to be real; then reject `UNREAD` with what you found.
+**`UNREAD` is a finding that says an answer has to be read,** because something in it may have been lost. `record` raises it when the answer is not wholly in the schema's shape, when it gives a status to a finding it was not asked about, and when the run ended without one. Codex is never asked about it. Read the whole of it with `show --round R3`, and put on record each blocking finding there that `record` did not print:
 
-**`check` can rely on a round** when the merge target contains the commit its diff starts from, its sandbox held and its answer was in shape. What another round raised still stands.
+```bash
+python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> raise --round R3 --severity P1 --title "<what is wrong>" --evidence "<what shows it>" --fix "<the smallest fix>"
+```
+
+Only then reject `UNREAD` (step 5), saying what you found.
+
+**`check` can rely on a round** when the branch still leaves the merge target where the round's diff starts, its sandbox held and its answer was in shape. What another round raised still stands.
 
 `show --base <base>` prints the branch's rounds, whether each can be relied on, and where each finding stands.
 
@@ -255,7 +261,9 @@ For each one, in this order:
 Sort into MUST-FIX / VALID-NIT / FALSE-POSITIVE / DEFER. Apply the MUST-FIX items and the cheap nits. Two things close a blocking finding (P1, P2, or an earlier one marked `NOT FIXED`) in the record:
 
 - **Fixed:** the round `check` relies on says so. Commit the fix, and the next round asks Codex about it (step 6). Where the repository's rules want the user asked before a commit, ask, and the finding stays open until then.
-- **Rejected:** `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> reject --round R3 --finding F12 --reason "<why>"`, with the same reason you write down below. `R3` is the newest round that raised it, as `show --base <base>` prints it. It covers every time the finding was raised so far, and no later round is asked about it. One found anew, under a new number, needs its own.
+- **Rejected:** `python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> reject --finding F12 --round R3 --reason "<why>"`, with the same reason you write down below. Name every round that raised it, as `show --base <base>` prints them, with one `--round` each, once you have read what each says. If another round raised it meanwhile, the step refuses and names it. No later round is asked about a rejected finding. One found anew, under a new number, needs its own.
+
+A blocking finding you made yourself goes on record the same way as one read by hand: `raise`, on the newest round (step 4b). The next round then checks its fix too.
 
 **Where you disagree, write down why — and where.** In the report of step 7 always; additionally in the plan file's Decision Log when the change has one, since that is the copy that outlives the session. A rejection recorded nowhere comes back next time and gets rejected again with no more evidence than the first.
 
