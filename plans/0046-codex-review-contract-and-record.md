@@ -11,32 +11,31 @@ Two things plan 0044 needs from `/codex-review`:
 
 ## Changes
 
-- `skills/codex-review/SKILL.md`:
-  - **Step 2** resolves the base once, to a commit, in `base.txt`.
-  - **Step 3**: the prompt asks for every finding at once, with a severity P1 (must fix), P2 (should fix before merge) or P3 (nit), each with evidence (a command run and its output, a file:line chain, or a quoted rule) and the smallest fix; UNVERIFIED for a finding without evidence, which does not block; on later rounds, a status for each earlier finding; changes requested only for an evidenced P1 or P2. The diff command is a field of the template, one form per scope. The answer is JSON in the shape of the new `review-schema.json` (`codex exec --output-schema`), in a file of its own (`-o`).
-  - **Step 4** ends in a stamp, `held.txt`, that a moved ref nobody named turns to `no`. **Step 4b** records the round, **step 5** answers its findings, **step 7** reports `check`.
-- `skills/codex-review/verdict.py`: `record`, `owed`, `answer`, `check`, `show`. Tests in `test_verdict.py`, and in `test_skill_steps.py` for the skill's own shell blocks.
+- `skills/codex-review/SKILL.md`: step 2 ends by beginning the round, which writes the fixed part of the prompt; step 3 adds the intent and runs Codex, with its answer as JSON in the shape of the new `review-schema.json` (`codex exec --output-schema`, `-o`); step 4b records the result; step 5 rejects what will not be fixed; step 6 says when another round is needed; step 7 reports `check`.
+- `skills/codex-review/verdict.py`: `begin`, `record`, `reject`, `check`, `show`. Tests in `test_verdict.py`, and in `test_skill_steps.py`, which runs the skill's own shell blocks in order with a stand-in for Codex.
 - `README.md`: the `codex-review` bullet.
 
 ## Design
 
-This is the design as of 2026-12-13, after the move to SQLite. `verdict.py`'s docstring states the same rules; § Review says how they came about.
+This is the design as of 2026-12-13, after `/codex-review` round 5. `verdict.py`'s docstring states the same rules; § Review says how they came about.
 
-- **Where:** one SQLite file, `codex-review/rounds.db` in the repository's common git directory. Every worktree shares it, so a coordinator's merge in the main checkout sees a worker's review; nothing is committed or published. It holds four tables: rounds (with Codex's message and log), findings, statuses, and answers.
-- **Every finding is stored once, and what is open is never stored.** Each step works it out again from all the rounds on the branch. Before, each round kept a copy of what the round before left open, and every round that was out of order, partial or failed made the copy wrong (§ Review). SQL is not what fixes that, since a copied list in a table would fail the same way; it is what makes asking the question afresh the short way to write it.
-- **The branch's rounds** are those on a commit of its own first-parent line outside the base, ordered by commit, then by when the run ended. A round on an inherited commit, or on a branch merged in from the side, is not among them. A patch-id (pstack's choice) would survive rebases, which this harness does not do.
-- **A round counts** when its diff was the whole branch, from a commit the merge target contains, over a clean commit, with its sandbox held and its answer in shape. One function says so, for the round that decides and for every round that marks a finding fixed. `record` reads all of it from the snapshot folder: the base from `base.txt`, and the scope from the prompt itself, which must hold `` `git diff <that commit>...HEAD` ``.
-- **What raises a finding:** a round that reports it as P1 or P2, or marks an earlier one `NOT FIXED`. Whether that round counts does not matter.
-- **What closes it:** a later round that counts and marks it fixed; or an answer to that raise, by a reason for rejecting it or by a fix, a commit after the round that raised it. A fix the last round had in front of it needs that round's word, and a fix made since does not, or every fix would need another round. Silence closes nothing.
-- **`check` passes** when the branch's last round counts and nothing is open. CHANGES REQUESTED with nothing blocking fails, since nothing says what is open. Commits since the round are counted, not judged: whether they moved the logic enough for another round stays step 6's call.
+- **The contract cuts rounds.** The prompt asks for every finding at once, with a severity P1 (must fix), P2 (should fix before merge) or P3 (nit), evidence (a command run and its output, a file:line chain, or a quoted rule) and the smallest fix. A finding without evidence is UNVERIFIED and does not block.
+- **Where:** one SQLite file, `codex-review/rounds.db` in the repository's common git directory. Every worktree shares it, so a coordinator's merge in the main checkout sees a worker's review; nothing is committed or published.
+- **A round is registered before Codex runs.** `begin` resolves the base, keeps both commits, and writes the request Codex gets: the diff named by those two commits, the contract, and every finding still open. So the diff on record is the diff asked for, no open finding is left out of the prompt, and a run that is interrupted, or not recorded yet, is seen: `check` fails until it has a result. Reviews no merge relies on (uncommitted work, some paths, a repository with no commit) get the same request and no round.
+- **What is open is never stored.** Each step works it out from all the rounds on commits the branch would bring into the base, those of a branch merged into it included. SQL is not what fixes the wrong passes of the earlier versions, since a list copied from round to round would fail in a table too; it is what makes asking the question afresh the short way to write it.
+- **A round raises a finding** by reporting it as P1 or P2, or by marking an earlier one `NOT FIXED`. Whether the round counts does not matter.
+- **Two things close a raise:** a reason for rejecting it; or a round that counts, was asked about that very raise, and marks it fixed. `begin` keeps which raises it asked about. That is a fact about the prompt, not a list of what is open, and it is what makes rounds side by side safe: a round cannot close what it was not shown. Silence closes nothing, and neither does a claim that some commit is the fix.
+- **A round counts** when the merge target contains the commit its diff starts from, its sandbox held and its answer was in shape. One function says so, for the round `check` passes on and for every round that marks a finding fixed.
+- **`check` passes on the very commit Codex reviewed,** when no round is without a result, the newest round of that commit counts, nothing is open, and the branch merges without conflict. The one way the branch may be ahead of the review is by merges of the base that git completes on its own: `check` repeats each with `git merge-tree` and compares the trees. Otherwise every merge into `develop` by one session would cost all the others a round. What such a merge breaks without a conflict is for the tests on the merged tree, which plan 0044's D1 requires too. It prints the two commits it answers for, and #79's merge script must merge those.
+- **An answer off the contract** raises a finding of its own, `UNREAD`, which only a person's or a session's reason closes, never Codex. So nothing in it is lost, whatever could not be parsed.
 - **The database numbers the findings,** across the repository. The schema has no number for a new finding, so Codex cannot reuse one.
-- **What guards the record:** a round is saved in one transaction, so an interrupted `record` leaves nothing and can be run again; one writer at a time; triggers refuse every update and delete; the message is checked against the schema's shape field by field, since a schema is a request to the model. It is not tamper-proof: a session can write `.git`, as it can write `verify` stamps.
-- **Exit status:** 0 done or passing, 1 refused or failing, 2 bad usage (argparse's own), 3 no round on the branch's own commits.
+- **What guards the record:** each step is one transaction, so an interrupted one leaves nothing and can be run again; one writer at a time; triggers refuse every update and delete.
+- **Exit status:** 0 done or passing, 1 refused or failing, 2 bad usage (argparse's own), 3 no round of this commit.
 
 **What it does not do:**
 - It cannot find a bug Codex missed, and takes any non-blank reason for a rejection.
-- What cannot be read in an answer off the schema is lost with it. That round does not count, and the next one reviews the whole branch again.
-- A process that rewrites the file on purpose can make it say anything.
+- A rewritten history (an amend, a rebase) leaves the findings of the old commits behind. The new tip still needs a review of the whole diff.
+- It is not tamper-proof: a process that rewrites the file or the snapshot on purpose can make it say anything, as a session can write `verify` stamps.
 
 ## Review
 
@@ -106,8 +105,22 @@ The plugin, on the settlement rules: a round recorded against a base the merge t
 
 The records of rounds 2 to 4 were in the old format, which nothing else ever wrote, so there is no import: round 4's findings go to the next round in its prompt, and the old files were set aside.
 
+`/codex-review` round 5 (2026-12-13), on `8326616`, the first SQLite version: CHANGES REQUESTED; SANDBOX HELD. Asked about round 4's findings as questions, it reported none as still there. Fourteen new ones, all accepted except as noted. It is not in the record, whose tables they changed.
+
+- **An older review let later commits merge** (P1), and a fix undone after it. This was by design, "counted, not judged", and wrong for a gate that stands in for a person: `check` now passes only on the reviewed commit, and `answer --fixed` is gone, since the next round has to confirm a fix anyway.
+- **A side branch's P1 dropped out of sight once merged in** (P1): raises come from every commit the branch brings.
+- **A run in flight or interrupted was invisible** (P1): `begin`.
+- **A blocker in a malformed entry was lost** (P1): `UNREAD`, rather than guessing at what an entry out of shape meant.
+- **The whole diff's command anywhere in the prompt made a partial review whole** (P2), and **a status could close a finding the prompt never showed** (P2): `begin` writes the request and keeps what it asked about.
+- **The base moving with a conflict** (P2): `check` asks git whether the merge is clean, and a resolved conflict needs a round. A round against an older commit of the base still counts otherwise, as above.
+- **A round `check` would refuse could still close findings** (P2): the contradiction (CHANGES REQUESTED with nothing blocking) is part of what makes a round not count.
+- **The stamp's shell hid a failed comparison** (P2): the stamp is gone; `record --held` compares the refs.
+- **The skill asked for a fix commit and forbade commits** (P2): committing follows the repository's rules.
+- The four nits: `show` prints the round each finding needs; the schema and `verdict.py` agree on numbers and on the verdict; uncommitted work is said to be net; `begin` does the fetch, which a `git -C` deny rule could have refused. Not done: carrying staged and unstaged changes separately, since a review of the net change is what is wanted there.
+
 ## Verification
 
-- `python3 -m unittest discover -s skills/codex-review`: all 56 pass, the four wrong passes of round 4 among them (F10, F11, F13 and the plugin's partial review).
-- Each guard shown to matter by breaking it and watching a test fail, 58 in `verdict.py` and 6 in the skill's shell blocks. (A seventh there, step 2's `fetch` of the base, can be dropped unnoticed: a clone from a local path copies every object anyway. It stays, so that the step does not lean on that.) The first run let six of 60 through: four were gaps in the tests (an order of runs that only the last round's own state shows, a side branch's pass with nothing else on record, a failed run recorded late, an unknown status on a finding that exists), each closed with a test; two were conditions that could never matter, and were removed.
+- `python3 -m unittest discover -s skills/codex-review`: all pass.
+- Each of 66 guards in `verdict.py` shown to matter by breaking it and watching a test fail. Five got through the first run, each a gap in the tests, now closed: how a round without a result is shown, findings of an inherited commit, one finding raised twice side by side, git failing to answer, a padded number.
+- `test_skill_steps.py` follows the skill from the snapshot to `check` with its own blocks, so a step that needs a value no earlier step leaves fails there.
 - This branch's own review runs the new contract and records its verdict with `verdict.py`.
