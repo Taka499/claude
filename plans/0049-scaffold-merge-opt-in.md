@@ -25,7 +25,8 @@ section say how the project merges. A project whose `develop` deploys, or whose 
 ## Auto mode
 
 Auto mode has its own rule against merges into `develop` (`autoMode.soft_deny` in `~/.claude/settings.json`). On
-2026-12-15 the user approved an exception for `merge.py` alone, in projects that opted in (#92). It was not tried: no
+2026-12-15 the user approved an exception (#92): `python3 -I ~/.claude/skills/codex-review/merge.py` alone may merge a reviewed
+branch into `develop` and push it, in a project whose `develop` holds `.agent-merge.json`. It was not tried: no
 project has opted in yet.
 
 ## Review
