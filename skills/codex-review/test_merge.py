@@ -10,11 +10,11 @@ import sys
 import test_verdict
 from test_verdict import ENV, HERE, LGTM, P1, finding, message
 
-# Answers from $STATE: the repository's visibility, and what blocks the issue.
+# Answers from $STATE: the repository's default branch, and what blocks the issue.
 GH = """#!/bin/sh
 [ -e "$STATE/late" ] && sh "$STATE/late"
 case "$1 $2" in
-  "repo view") [ "$3" = "$ORIGIN" ] && echo "o/r $(cat "$STATE/visibility")";;
+  "repo view") [ "$3" = "$ORIGIN" ] && echo "o/r $(cat "$STATE/default")";;
   "issue view") exit 0;;
   "api --paginate") [ "$3" = "repos/o/r/issues/79/dependencies/blocked_by" ] && cat "$STATE/blocked";;
   *) exit 1;;
@@ -29,7 +29,8 @@ class Merging(test_verdict.Case):
         shutil.copy(os.path.join(HERE, "merge.py"), os.path.dirname(self.tool))
         self.write(os.path.join(self.temp, "skills", "bin"), "gh", GH)
         self.env["STATE"] = self.temp
-        self.write(self.temp, "visibility", "PRIVATE\n")
+        self.write(self.temp, "default", "main\n")
+        self.write(self.temp, "holder", "feat\n")
         self.write(self.temp, "blocked", "")
         self.env["ORIGIN"] = self.origin = os.path.join(self.temp, "origin.git")
         subprocess.run(["git", "init", "-q", "--bare", self.origin], env=ENV, check=True)
@@ -151,7 +152,7 @@ class Merging(test_verdict.Case):
 
     def test_what_takes_the_users_go(self):
         self.jobs(j7="approve", j8="A", j9="decline", j10=None, j11="decide:approve")
-        for path in (".claude/settings.json", "app/.env.local", "CLAUDE.md", "sub/CLAUDE.md", ".agent-merge.json",
+        for path in (".claude/settings.json", "app/.env.local", ".mcp.json", ".agent-merge.json", ".husky/pre-commit",
                      "x/secrets/a", "billing/a.py", "one.cfg"):
             with self.subTest(path):
                 self.git("switch", "-q", "-C", "feat", "develop")
@@ -172,7 +173,8 @@ class Merging(test_verdict.Case):
 
     def test_what_only_looks_like_it_needs_no_go(self):
         os.makedirs(os.path.join(self.repo, "docs/billing"))
-        self.commit("harmless", **{"docs/billing/a": "1", "one.cfg.md": "1", "secrets": "a file", "CLAUDE.md.txt": "1"})
+        self.commit("harmless", **{"docs/billing/a": "1", "one.cfg.md": "1", "secrets": "a file", "CLAUDE.md": "1", "Makefile": "check:",
+                                 "lint.config.ts": "{}"})
         self.ready()
         self.merge_it(0, "pushed develop")
 
@@ -214,26 +216,6 @@ class Merging(test_verdict.Case):
         self.ready()
         self.merge_it(1, "feat is")
 
-    def test_a_branch_that_changes_the_gate_itself(self):
-        self.opt_in({"verify": ["sh", "tools/verify.sh"], "ask": []})
-        os.makedirs(os.path.join(self.repo, "tools"))
-        self.commit("an easier gate", **{"tools/verify.sh": "true"})
-        self.ready()
-        self.merge_it(1, "it changes tools/verify.sh")
-
-    def test_what_a_runner_reads_decides_the_gate_too(self):
-        """Codex round 2 of plan 0047: `make check` is what the Makefile says, and ./x is x."""
-        os.makedirs(os.path.join(self.repo, "tools"))
-        for verify, path in ((["make", "check"], "Makefile"), (["make", "check"], "GNUmakefile"),
-                             (["uv", "run", "pytest"], "pytest.ini"), (["npm", "test"], "package.json"),
-                             (["./tools/verify.sh"], "tools/verify.sh")):
-            with self.subTest(path):
-                self.opt_in({"verify": verify, "ask": []})
-                self.git("switch", "-q", "-C", "feat", "develop")
-                self.commit("an easier gate", **{path: "check:\n\ttrue\n"})
-                self.git("push", "-q", "-f", "origin", "develop", "feat")
-                self.merge_it(1, f"it changes {path}")
-
     def test_no_hook_of_the_branch_runs_before_the_review_is_finished(self):
         self.git("config", "core.hooksPath", ".githooks")
         os.makedirs(os.path.join(self.repo, ".githooks"))
@@ -255,10 +237,22 @@ class Merging(test_verdict.Case):
         self.ready()
         self.merge_it(1, "is no longer on develop")
 
-    def test_a_public_repository_publishes(self):
+    def test_ci_takes_the_users_go_only_where_develop_is_the_default_branch(self):
+        os.makedirs(os.path.join(self.repo, ".github/workflows"))
+        self.commit("ci", **{".github/workflows/nightly.yml": "on: schedule"})
         self.ready()
-        self.write(self.temp, "visibility", "PUBLIC\n")
-        self.merge_it(1, "the push publishes")
+        self.write(self.temp, "default", "develop\n")
+        self.merge_it(1, "it takes the user's go: it changes .github/workflows/nightly.yml")
+        self.write(self.temp, "default", "main\n")
+        self.merge_it(0, "pushed develop")
+
+    def test_another_issue_than_the_branchs_own(self):
+        self.ready()
+        for holder in ("fix/other\n", ""):
+            self.write(self.temp, "holder", holder)
+            self.merge_it(1, "feat does not hold the claim on #79")
+        self.write(self.temp, "holder", "feat\n")
+        self.merge_it(0, "pushed develop")
 
     def test_an_open_job_holds_it(self):
         self.ready()

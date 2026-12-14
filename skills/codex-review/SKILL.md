@@ -109,7 +109,7 @@ patch <repository> > "$snapshot/uncommitted.again" &&
   { echo "the branch moved since the snapshot was taken: start again with a fresh one"; exit 1; }
 ```
 
-`--revision` (git 2.49 or later) clones straight to that commit, detached. `GIT_ADVICE=0` silences the detached-HEAD notice the clone would print; `-c advice.detachedHead=false` does the same, but this setup's `Bash(git -c *)` ask rule prompts for it. Do not reach it with `git -C <snapshot> checkout` instead: this setup's permission rules deny every mutating `git -C` form, so that step would be refused. Give `mktemp -d` the `$TMPDIR` template: without one, macOS uses the per-user system temp directory, which a session inside Claude Code's sandbox cannot write, and a script that then changes into an empty path runs in the repository instead (measured on 2026-10-12: four stray commits). In the steps below, run Codex from `"$snapshot/repo"`.
+`--revision` (git 2.49 or later) clones straight to that commit, detached. `GIT_ADVICE=0` silences the detached-HEAD notice the clone would print. Give `mktemp -d` the `$TMPDIR` template: without one, macOS uses the per-user system temp directory, which a session inside Claude Code's sandbox cannot write, and a script that then changes into an empty path runs in the repository instead (measured on 2026-10-12: four stray commits). In the steps below, run Codex from `"$snapshot/repo"`.
 
 Then, with the snapshot complete and just before Codex runs, begin the round.
 
@@ -275,7 +275,7 @@ Codex will always find something. The review ends when nothing is left **to fix*
 
 | `--as` | When | Also |
 |---|---|---|
-| `fix` | you reproduced it, and it breaks the bar, or is a correctness or security bug | `--breaks "<the line of the bar>"`, or `correctness`, or `security` |
+| `fix` | you reproduced it, and it breaks the bar, or is a correctness or security bug | `--breaks "<the whole line of the bar>"`, or `correctness`, or `security` |
 | `leave` | it is true, and breaks nothing written down | file it first (`task-board`, or `gh issue create`): `--issue <N>` |
 | `reject` | it is wrong | |
 | `ask` | the bar does not settle it, so the user has to | file the job first (`task-board`, `ask`): `--issue <N>` |
@@ -326,13 +326,13 @@ Then report, in one message:
 
 ## Merging without the user's go
 
-Only in a project whose `develop` holds `.agent-merge.json`, with `develop` checked out in one of its checkouts, the branch pushed and its review finished:
+Only in a project whose `develop` holds `.agent-merge.json`, with `develop` checked out in one of its checkouts, the branch pushed, holding the claim on its issue, and its review finished:
 
 ```bash
 python3 -I ~/.claude/skills/codex-review/merge.py --repo <repository> --branch <branch> --issue <N>
 ```
 
-It checks every condition and stops at the first that fails; its docstring lists them, and the two settings a project gives. `--dry-run` checks all of them and merges nothing. Where it says the merge takes the user's go, file a job to approve it (`task-board`, `ask --kind approve --holds-up <N>`, with the commit's first 12 characters in its title), and pass `--job <N>` once they have. The project opts in through a merge the user approves.
+It checks every condition and stops at the first that fails; its docstring lists them, and the two settings a project gives. `--dry-run` checks all of them and merges nothing. Where it says the merge takes the user's go, file a job to approve it (`task-board`, `ask --kind approve --holds-up <N>`, with the commit's first 12 characters in its title), and pass `--job <N>` once they have. The project opts in through a merge the user approves. One whose `develop` deploys or publishes when pushed should not.
 
 ## Honesty rules
 

@@ -1,4 +1,4 @@
-"""Merge a reviewed branch into develop without asking the user, when every condition of plan 0047 holds.
+"""Merge a reviewed branch into develop without asking the user, when every condition below holds (plans 0047 and 0048).
 
     merge.py --repo R --branch B --issue N [--job J] [--dry-run]
 
@@ -9,18 +9,17 @@ A project opts in with .agent-merge.json, committed on develop:
 verify is the project's whole gate, as a list of words, run at the root of a fresh checkout of the merged result, so it
 has to set up what it needs. ask lists further paths, a folder with its slash, whose change still takes the user's go.
 
-verify's own words that name a file are such paths too, and so are those a known runner reads (RUNNERS). A folder is
-not: it is what the gate checks, and most branches add to it. List whatever else decides what it checks.
+What a merge into develop changes can be undone, so little takes the user's go. A project whose develop deploys or
+publishes when it is pushed should not opt in.
 
 It stops at the first condition that does not hold, and says which:
 1. develop's own .agent-merge.json opts the project in. The branch's copy does not count.
 2. develop is checked out, where this also finds the task board's settings; develop and the branch are here as they are
    on origin; and the branch is not itself a protected one.
-3. The user's go is not needed, or given: the repository origin pushes to is private, since a push to a public one
-   publishes; and the merge changes none of ASK or the project's own. Otherwise --job names the
-   job in which the user approved it: one to approve, which holds up issue N and names the branch's
-   commit in its title, by its first 12 characters.
-4. No open issue, a job for the user included, blocks issue N.
+3. The user's go is not needed, or given: the merge changes none of ASK or the project's own, nor CI where develop is the
+   default branch, from which scheduled jobs run. Otherwise --job names the job in which the user approved it: one to
+   approve, which holds up issue N and names the branch's commit in its title, by its first 12 characters.
+4. The branch holds the claim on issue N, and no open issue, a job for the user included, blocks it.
 5. verdict.py check passes: the review read all that would merge, and nothing is left to fix.
 6. verify passes on the merge commit itself, made apart from any branch, and leaves no tracked file changed. Nothing of
    the branch runs before this, a hook included.
@@ -46,15 +45,10 @@ from verdict import Refused, answers, commit, git
 INTO = "develop"
 PROTECTED = ("main", "master", "develop")
 CONFIG = ".agent-merge.json"
-# Where a name in a path says that the change is to what guards the work, or to secrets. A folder ends in a slash.
-ASK = (CONFIG, ".claude/", ".github/", ".githooks/", ".husky/", "git-hooks/", "secrets/", "CLAUDE.md", "AGENTS.md",
-       ".mcp.json", ".gitattributes", ".gitmodules", "CODEOWNERS")
-
-# The files in its folder from which a runner takes what to do.
-PYTHON = ("pyproject.toml", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg")
-RUNNERS = {"make": ("GNUmakefile", "makefile", "Makefile"), "just": ("justfile", "Justfile", ".justfile"),
-           "nox": ("noxfile.py",), "cargo": ("Cargo.toml",), "uv": (*PYTHON, "uv.toml"), "pytest": PYTHON, "tox": PYTHON,
-           **dict.fromkeys(("npm", "npx", "pnpm", "yarn", "bun"), ("package.json",))}
+# Names in a path that say the change runs code on the user's machine, holds secrets, or sets these conditions. A folder
+# ends in a slash.
+ASK = (CONFIG, ".claude/", ".mcp.json", ".githooks/", ".husky/", "git-hooks/", "secrets/")
+CI = ".github/"
 
 
 def gh(repo: str, *args: str) -> str:
@@ -164,18 +158,15 @@ def merge(args: argparse.Namespace) -> int:
 
 def allowed(args: argparse.Namespace, place: str, base: str, rev: str, merged: str, config: dict) -> str:
     """Conditions 3 to 5; what they rest on, to be printed."""
-    name, visibility = gh(place, "repo", "view", git(place, "remote", "get-url", "--push", "origin"), "--json",
-                          "nameWithOwner,visibility", "--jq", '"\\(.nameWithOwner) \\(.visibility)"').split()
+    name, default = gh(place, "repo", "view", git(place, "remote", "get-url", "--push", "origin"), "--json",
+                       "nameWithOwner,defaultBranchRef", "--jq", '"\\(.nameWithOwner) \\(.defaultBranchRef.name)"').split()
     holds = [line.split(" ", 2) for line in gh(
         place, "api", "--paginate", f"repos/{name}/issues/{args.issue}/dependencies/blocked_by", "--jq",
         '.[] | "\\(.number) \\(.state) \\(.title)"').splitlines()]
     changed = {path for path in git(place, "diff", "--no-renames", "--name-only", "-z", base, merged).split("\0") if path}
-    reasons = [f"it changes {path}" for path in touched(changed, config["ask"] + [
-        name for word in config["verify"] for name in (os.path.normpath(word), *RUNNERS.get(os.path.basename(word), ()))])]
-    if visibility != "PRIVATE":
-        reasons.append(f"{name} is not private, so the push publishes")
-    if reasons:
-        why = "it takes the user's go: " + "; ".join(reasons)
+    risky = touched(changed, config["ask"] + [CI] * (default == INTO))
+    if risky:
+        why = "it takes the user's go: it changes " + ", ".join(risky)
         if args.job is None:
             raise Refused(f"{why}. File a job to approve it, holding up #{args.issue} and naming {rev[:12]} in its title, and"
                           " give it with --job")
@@ -184,6 +175,8 @@ def allowed(args: argparse.Namespace, place: str, base: str, rev: str, merged: s
                 number == str(args.job) and rev[:12] in title for number, _, title in holds):
             raise Refused(f"{why}. Job #{args.job} is not the user's approval of #{args.issue}: it is a job to"
                           f" {job['kind']}, answered {job['answer']}, and has to hold up that issue and name the commit, {rev[:12]}, in its title")
+    if verdict.board(place, "holder", args.issue).strip() != args.branch:
+        raise Refused(f"{args.branch} does not hold the claim on #{args.issue}: give the branch's own issue")
     waits = [f"#{number} {title}" for number, state, title in holds if state == "open"]
     if waits:
         raise Refused(f"#{args.issue} waits for " + "; ".join(waits))
@@ -191,7 +184,7 @@ def allowed(args: argparse.Namespace, place: str, base: str, rev: str, merged: s
                             base, "--rev", rev], capture_output=True, text=True)
     if check.returncode:
         raise Refused(f"the review is not finished: {(check.stderr or check.stdout).strip()}")
-    return check.stdout.strip() + (f"\nwith the user's go in job #{args.job}" if reasons else "")
+    return check.stdout.strip() + (f"\nwith the user's go in job #{args.job}" if risky else "")
 
 
 def verify(tried: str, merged: str, command: list[str]) -> None:
