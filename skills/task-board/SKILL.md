@@ -83,13 +83,13 @@ On 3, read the message and do not force the step another way. A step that failed
 6. **Done:** a finished branch that is not merged yet is not Done. Which way the issue closes depends on how the project merges. Its `CLAUDE.md` says which.
    - **Through PRs:**
      1. Push the branch: a plain `git push` to its same-named branch on `origin`, which an approved task may do without asking (global `CLAUDE.md` § Git Operations), unless the project's own `CLAUDE.md` wants pushes asked.
-     2. Open a PR into the integration branch, sandboxed: `gh pr create --base develop --title … --body "Closes #N"`. Follow it with the evidence the merge request needs: checks, the Codex verdict, the ExecPlan.
+     2. Open a PR into the integration branch, sandboxed: `gh pr create --base <integration branch> --title … --body "Closes #N"`, with `develop` in a Git-flow project and the default branch where the project has no `develop`. Follow it with the evidence the merge request needs: checks, the Codex verdict, the ExecPlan.
      3. The user merges it on GitHub. GitHub then closes the issue, and the board's "Item closed" workflow moves it to Done; there is nothing to run.
 
      `Closes #N` works only when the PR merges into the repository's **default** branch, so a Git-flow project makes `develop` its default branch on GitHub.
 
      If the user closes the PR without merging, `release` the issue.
-   - **By local merges:** only after the user-approved merge into the integration branch (`develop`, or `main` where that is the only branch), run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
+   - **By local merges:** only after the merge into the integration branch (`develop`, or `main` where that is the only branch), which the user approved or `merge.py` made (global `CLAUDE.md` § Git Operations), run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
 
    Either way, only the branch holding the claim closes the issue.
 

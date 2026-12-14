@@ -59,3 +59,8 @@ under What is lost no longer holds.
 
 Plan 0048 has since shortened the permission lists. The rules under Changes for a push to `develop`, and some spellings of
 a forced push, are gone or merged into others; `README.md` describes the lists as they are now.
+
+Codex reviewed the whole merged branch (R10 in the record, on `29ba4ea`). **Fixed:** the pointer in `CLAUDE.md` to the
+sandbox rules names private fetches too; `CLAUDE.md`, `README.md` and the `task-board` skill say that `merge.py` pushes
+`develop` and may be followed by `done`; the skill's PR step no longer fixes `develop` as the base, which is wrong in this
+repository. **Rejected:** that the push permission removes an approval, which is this plan's decision.
