@@ -186,7 +186,7 @@ Every step reads the board first and changes only what differs. So a rerun finis
 
 **Then, in the repository:**
 - commit `.task-board.json`;
-- add to `CLAUDE.md` a Tasks section: "Tasks live on the GitHub board `<owner>` project `<number>`; work them with the `task-board` skill." Add how the project merges: through PRs into `develop`, closing issues with `Closes #N`, or by local merges with `done`;
+- add to `CLAUDE.md` a Tasks section: "Tasks live on the GitHub board `<owner>` project `<number>`; work them with the `task-board` skill." Add how the project merges: through PRs into `develop`, closing issues with `Closes #N`; by local merges with `done`; or, where `develop` holds an `.agent-merge.json`, with `merge.py` and then `done`;
 - in an existing repository, do both on a feature branch, as any change;
 - run `sync` once, to bring in the issues opened before the board existed.
 
