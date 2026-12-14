@@ -52,7 +52,7 @@ Refuse if the target path exists; never merge into an existing directory. This s
    - **Then add the Tasks section to `<target>/CLAUDE.md`,** as the `task-board` skill's § Setting up a project's board words it. It names the board and how the project merges: "with `merge.py` into `develop`, closing issues with `done`; through PRs into `develop`, closing them with `Closes #N`, while `tools/verify.sh` has no checks, and for a merge that takes the user's go."
      - **If the user wants to approve every merge,** or a push of `develop` will deploy or publish something, delete `.agent-merge.json` and write "through PRs into `develop`, closing issues with `Closes #N`".
    - **If the user declines:**
-     - **only the board:** the project keeps its tasks in `docs/BACKLOG.md`, and merges through PRs: delete `.agent-merge.json`, since `merge.py` needs the board's claim;
+     - **only the board:** the Tasks section says "Tasks live in `docs/BACKLOG.md`; branches merge through PRs into `develop`." Delete `.agent-merge.json` from the new directory before the first commit, since `merge.py` needs the board's claim;
      - **the repository as well:** say that the project has no remote yet, which the global rule requires, and leave it at that.
 7. **Propose the first commit; do not run it.**
    - **Message pattern:** `docs: scaffold <name> from project-template@<short revision> — <what else is in it>`.
