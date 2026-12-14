@@ -121,6 +121,7 @@ def merge(repo: str, number: int, dry_run: bool) -> int:
     merged, said = allowed(repo, number, base, config)
     verify(repo, merged, config["verify"])
     rev = commit(repo, f"{merged}^2")
+    name = named(repo)[0]
     again, said = allowed(repo, number, base, config)
     if (develop(repo), commit(repo, f"{again}^2")) != (base, rev):
         raise Refused(f"{INTO} or the branch moved while verify ran: run this again")
@@ -129,7 +130,7 @@ def merge(repo: str, number: int, dry_run: bool) -> int:
         print(f"would merge pull request #{number}")
         return 0
     try:  # this call merges at once or not at all, where gh pr merge can also leave it to happen later
-        made = gh(repo, "api", "--method", "PUT", f"repos/{named(repo)[0]}/pulls/{number}/merge", "-f", "merge_method=merge",
+        made = gh(repo, "api", "--method", "PUT", f"repos/{name}/pulls/{number}/merge", "-f", "merge_method=merge",
                   "-f", f"sha={rev}", "--jq", ".sha")
     except Refused as error:
         try:
