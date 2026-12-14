@@ -81,7 +81,7 @@ Note the accident of good fortune in ADR 0003, and its limit. Because `~/.claude
   - creating `main`, `master` or `develop` (`git branch develop <start>`, `git switch -c main`), which git's hook allows: a rule could not tell it from `git switch develop` making the local branch from `origin/develop`, and a branch made that way reaches GitHub only by a push, which asks;
   - `git switch -f`, `--discard-changes`, `git checkout -f` and `git checkout [--] <path>`, which drop working-tree changes the way `git restore` does, and nothing asks for `restore` either; in auto mode the classifier judges them all (`checkout` since plan 0040);
   - `git -C <repo> branch -d …`, which `allow Bash(git -C * branch*)` passes;
-  - `git switch -C …` and `git checkout -B …`, which move a branch and leave its old commits in the reflog: their ask rules matched nothing in 60 days and went with plan 0048;
+  - `git switch -C …` and `git checkout -B …`, which move a branch and leave its old commits in the reflog: `switch -C` was used three times in 60 days, and both ask rules went with plan 0048;
   - `git worktree add -B` and `git worktree remove --force`, and a `fetch` with a `+` refspec into a local branch, since a rule on either command would prompt for its routine use;
   - every form a text rule cannot see: `bash -c`, `GIT_CONFIG_*` variables, a script that runs git.
 
