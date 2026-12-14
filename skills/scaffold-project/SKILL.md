@@ -16,7 +16,7 @@ Nothing is created until all four are settled with the user, one question at a t
 3. **GitHub owner and visibility.** Every repository gets a GitHub remote (global `CLAUDE.md` § Git Operations). Ask where it lives, the user's account `Taka499` or the `tia-tools` organization, and whether it is public or private. Say what private costs on the free plans: GitHub enforces branch protection on public repositories only, so a private one is guarded by the local hook alone.
 4. **Create it now.** A separate yes/no naming the full path and the actions: "create `<parent>/<name>` from project-template and initialise git in it now?" This is the request the global rule "MUST only make changes that were explicitly requested" is satisfied by, and it is the explicit permission for the `git init` in step 3; the first three questions only describe what would be created. The GitHub repository is not created yet: that waits for step 6. If the user says no, stop; a design note in the conversation or in a file they name is the fallback.
 
-Refuse if the target path exists; never merge into an existing directory. This skill creates repositories; it does not retrofit the scaffold into one that already exists. For that case, extract the template as in step 2 into a directory under `$TMPDIR` and copy in only the files the repository lacks, never overwriting, with none of the confirmations or the `git init` here.
+Refuse if the target path exists; never merge into an existing directory. This skill creates repositories; it does not retrofit the scaffold into one that already exists. For that case, extract the template as in step 2 into a directory under `$TMPDIR` and copy in only the files the repository lacks, never overwriting and leaving out `.agent-merge.json` and `tools/verify.sh` (an existing project opts in through a merge the user approves), with none of the confirmations or the `git init` here.
 
 ## Steps
 
@@ -49,10 +49,10 @@ Refuse if the target path exists; never merge into an existing directory. This s
      - without `--push`, `gh repo create` accepts a repository with no commits yet (gh 2.103.3), and the board links to the empty repository;
      - the setup needs the login's `project` scope (the `task-board` skill, § Running the helper);
      - it writes `<target>/.task-board.json`.
-   - **Then add the Tasks section to `<target>/CLAUDE.md`,** as the `task-board` skill's § Setting up a project's board words it. It names the board and how the project merges: "with `merge.py` into `develop`, closing issues with `done`; through PRs into `develop` while `tools/verify.sh` has no checks, and for a merge that takes the user's go."
-     - **If the user wants to approve every merge,** or a push of `develop` will deploy or publish something, delete `.agent-merge.json` and write "through PRs into `develop`".
+   - **Then add the Tasks section to `<target>/CLAUDE.md`,** as the `task-board` skill's § Setting up a project's board words it. It names the board and how the project merges: "with `merge.py` into `develop`, closing issues with `done`; through PRs into `develop`, closing them with `Closes #N`, while `tools/verify.sh` has no checks, and for a merge that takes the user's go."
+     - **If the user wants to approve every merge,** or a push of `develop` will deploy or publish something, delete `.agent-merge.json` and write "through PRs into `develop`, closing issues with `Closes #N`".
    - **If the user declines:**
-     - **only the board:** the project keeps its tasks in `docs/BACKLOG.md`;
+     - **only the board:** the project keeps its tasks in `docs/BACKLOG.md`, and merges through PRs: delete `.agent-merge.json`, since `merge.py` needs the board's claim;
      - **the repository as well:** say that the project has no remote yet, which the global rule requires, and leave it at that.
 7. **Propose the first commit; do not run it.**
    - **Message pattern:** `docs: scaffold <name> from project-template@<short revision> — <what else is in it>`.
@@ -63,11 +63,11 @@ Refuse if the target path exists; never merge into an existing directory. This s
        git -C <target> push -u origin main
        git -C <target> switch -c develop main                                # projects with a develop
        git -C <target> push -u origin develop                                # the same
-       python3 -I ~/.claude/skills/task-board/setup_board.py <owner>/<name> --default-branch develop   # the same
+       gh repo edit <owner>/<name> --default-branch develop                  # the same
        <claude-clone>/git-hooks/protect-github.sh <owner>/<name>             # public repositories only
 
    - **Creating `develop` passes the branch hook.** The directory stays on it, because `merge.py` merges in the checkout that has `develop`; branches of work get worktrees of their own.
-   - **The rerun of `setup_board.py`** finds the board set up and only changes the default branch, so that `Closes #N` closes issues.
+   - **`develop` becomes the default branch** so that `Closes #N` closes issues.
    - **For a private repository, skip the last line:** on the free plans GitHub answers 403 there, and the local hook is the guard.
 9. **Tell the user the directory is ready to launch a session from,** and what does not carry over:
    - file-based memory is keyed by working directory, so the new project starts with none;

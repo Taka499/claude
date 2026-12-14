@@ -27,9 +27,19 @@ section say how the project merges. A project whose `develop` deploys, or whose 
 Auto mode has its own rule against merges into `develop` (`autoMode.soft_deny` in `~/.claude/settings.json`). Until it
 names `merge.py` as an exception, a session in auto mode may be stopped there.
 
+## Review
+
+Codex round 1 (R13 in the record; R1 in the template's), both branches whole, SANDBOX HELD.
+
+- **Fixed:** the starter check passed when only its last line was deleted, so message and failure are now one line. A
+  user who declines the board no longer gets one at the push step, and their project is not left opted in to a script
+  that needs a claim. Copying missing files into an existing project leaves the opt-in out.
+- **Rejected:** that the template's default branch lacks the files: its pull request merges first. That `docs/PLANS.md`
+  asks for less careful reading: plan 0043 decided that wording.
+
 ## Verification
 
 On 2026-12-14, with the template's files as committed, in `merge.py`'s own test repository: a finished branch is refused
 with "verify failed on the merged result (exit 1): tools/verify.sh: no checks yet", and merges and is pushed once a real
-check replaces the last two lines. The scaffold's git steps were run in a scratch repository with a local remote; its
+check replaces the last line. The scaffold's git steps were run in a scratch repository with a local remote; its
 folder ends on `develop`. The steps on GitHub itself were not run.
