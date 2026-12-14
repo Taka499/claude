@@ -49,6 +49,10 @@ Codex round R18, the whole branch, SANDBOX HELD.
 - **Rejected:** that GitHub be made to enforce the conditions at the merge itself, which the free plan does not offer for
   private repositories; and that the gate run again on GitHub's commit when its files are those tested.
 
+Round R19 read the fixes, SANDBOX HELD. **Fixed:** one lookup stood between the last look at `develop` and the merge.
+**Rejected:** a second GitHub host with the same repository, pull request and commit; a clone that fetches only some
+branches; and wording and test cases beyond what round R18 asked.
+
 ## Verification
 
 - **On GitHub,** in a private repository made for this: a pull request was refused with no review and as a draft, and
