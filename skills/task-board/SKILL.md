@@ -84,12 +84,12 @@ On 3, read the message and do not force the step another way. A step that failed
    - **Through PRs:**
      1. Push the branch: a plain `git push` to its same-named branch on `origin`, which an approved task may do without asking (global `CLAUDE.md` § Git Operations), unless the project's own `CLAUDE.md` wants pushes asked.
      2. Open a PR into the integration branch, sandboxed: `gh pr create --base <integration branch> --title … --body "Closes #N"`, with `develop` in a Git-flow project and the default branch where the project has no `develop`. Follow it with the evidence the merge request needs: checks, the Codex verdict, the ExecPlan.
-     3. The user merges it on GitHub. GitHub then closes the issue, and the board's "Item closed" workflow moves it to Done; there is nothing to run.
+     3. In a project whose `develop` holds an `.agent-merge.json`, run `merge.py` on it once its review is finished (the `codex-review` skill, § Merging without the user's go): it merges the PR, or says why not. Every other PR the user merges on GitHub, one that `merge.py` leaves to them included: say in your reply that it waits, and why. Either way, GitHub then closes the issue, and the board's "Item closed" workflow moves it to Done; there is nothing to run.
 
      `Closes #N` works only when the PR merges into the repository's **default** branch, so a Git-flow project makes `develop` its default branch on GitHub.
 
      If the user closes the PR without merging, `release` the issue.
-   - **By local merges:** only after the merge into the integration branch (`develop`, or `main` where that is the only branch), which the user approved or `merge.py` made and pushed (exit 0; global `CLAUDE.md` § Git Operations), run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
+   - **By local merges:** only after the merge into the integration branch (`develop`, or `main` where that is the only branch), which the user approved, run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
 
    Either way, only the branch holding the claim closes the issue.
 
@@ -186,7 +186,7 @@ Every step reads the board first and changes only what differs. So a rerun finis
 
 **Then, in the repository:**
 - commit `.task-board.json`;
-- add to `CLAUDE.md` a Tasks section: "Tasks live on the GitHub board `<owner>` project `<number>`; work them with the `task-board` skill." Add how the project merges: through PRs into `develop`, closing issues with `Closes #N`; by local merges with `done`; or, where `develop` holds an `.agent-merge.json`, with `merge.py` and then `done`;
+- add to `CLAUDE.md` a Tasks section: "Tasks live on the GitHub board `<owner>` project `<number>`; work them with the `task-board` skill." Add how the project merges: through PRs into `develop`, closing issues with `Closes #N`, with `merge.py` merging those that need no go from the user where `develop` holds an `.agent-merge.json`; or by local merges with `done`;
 - in an existing repository, do both on a feature branch, as any change;
 - run `sync` once, to bring in the issues opened before the board existed.
 

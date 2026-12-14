@@ -49,8 +49,8 @@ Refuse if the target path exists; never merge into an existing directory. This s
      - without `--push`, `gh repo create` accepts a repository with no commits yet (gh 2.103.3), and the board links to the empty repository;
      - the setup needs the login's `project` scope (the `task-board` skill, § Running the helper);
      - it writes `<target>/.task-board.json`.
-   - **Then add the Tasks section to `<target>/CLAUDE.md`,** as the `task-board` skill's § Setting up a project's board words it. It names the board and how the project merges: "with `merge.py` into `develop`, closing issues with `done`; through PRs into `develop`, closing them with `Closes #N`, while `tools/verify.sh` has no checks, and for a merge that takes the user's go."
-     - **If the user wants to approve every merge,** or a push of `develop` will deploy or publish something, delete `.agent-merge.json` and write "through PRs into `develop`, closing issues with `Closes #N`".
+   - **Then add the Tasks section to `<target>/CLAUDE.md`,** as the `task-board` skill's § Setting up a project's board words it. It names the board and how the project merges: "through PRs into `develop`, closing issues with `Closes #N`; `merge.py` merges those that need no go from the user." While `tools/verify.sh` has no checks, that is none.
+     - **If the user wants to approve every merge,** or a push of `develop` will deploy or publish something, delete `.agent-merge.json` and leave out what follows the semicolon.
    - **If the user declines:**
      - **only the board:** the Tasks section says "Tasks live in `docs/BACKLOG.md`; branches merge through PRs into `develop`." Delete `.agent-merge.json` from the new directory before the first commit, since `merge.py` needs the board's claim;
      - **the repository as well:** say that the project has no remote yet, which the global rule requires, and leave it at that.
@@ -66,7 +66,7 @@ Refuse if the target path exists; never merge into an existing directory. This s
        gh repo edit <owner>/<name> --default-branch develop                  # the same
        <claude-clone>/git-hooks/protect-github.sh <owner>/<name>             # public repositories only
 
-   - **Creating `develop` passes the branch hook.** The directory stays on it, because `merge.py` merges in the checkout that has `develop`; branches of work get worktrees of their own.
+   - **Creating `develop` passes the branch hook.** The directory stays on it; branches of work get worktrees of their own.
    - **`develop` becomes the default branch** so that `Closes #N` closes issues.
    - **For a private repository, skip the last line:** on the free plans GitHub answers 403 there, and the local hook is the guard.
 9. **Tell the user the directory is ready to launch a session from,** and what does not carry over:

@@ -326,13 +326,19 @@ Then report, in one message:
 
 ## Merging without the user's go
 
-Only in a project whose `develop` holds `.agent-merge.json`, with `develop` checked out in one of its checkouts, the branch pushed, holding the claim on its issue, and its review finished:
+Only in a project whose `develop` holds `.agent-merge.json` and is its default branch. The branch's review is finished, and its pull request into `develop` is open, with `Closes #<issue>` and the evidence in its text:
 
 ```bash
-python3 -I ~/.claude/skills/codex-review/merge.py --repo <repository> --branch <branch> --issue <N>
+python3 -I ~/.claude/skills/codex-review/merge.py --repo <repository> --pr <N>
 ```
 
-It checks every condition and stops at the first that fails; its docstring lists them, and the two settings a project gives. `--dry-run` checks all of them and merges nothing. Where it says the merge takes the user's go, file a job to approve it (`task-board`, `ask --kind approve --holds-up <N>`, with the commit's first 12 characters in its title), and pass `--job <N>` once they have. The project opts in through a merge the user approves. One whose `develop` deploys or publishes when pushed should not.
+It checks every condition and stops at the first that fails; its docstring lists them, and the two settings a project gives. `--dry-run` checks all of them and merges nothing.
+
+- **Exit 0:** GitHub merged it and closes the issue.
+- **Exit 1:** not merged. Fix the cause and run it again. Where it leaves the pull request to the user, or the project has no checks yet, tell the user that it waits, and why.
+- **Exit 3:** merged, or perhaps, but not shown to pass: tell the user at once.
+
+A draft is never merged, so the user can hold a pull request back by making it one. The project opts in through a merge the user approves. One whose `develop` deploys or publishes when pushed should not.
 
 ## Honesty rules
 
