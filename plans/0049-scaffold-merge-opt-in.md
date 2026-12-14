@@ -22,10 +22,12 @@ section say how the project merges. A project whose `develop` deploys, or whose 
 - A session can write a weak check. The review of that branch is what catches it, and the change can be undone.
 - Existing projects are not touched: each opts in through a merge the user approves.
 
-## Still the user's to do
+## Auto mode
 
-Auto mode has its own rule against merges into `develop` (`autoMode.soft_deny` in `~/.claude/settings.json`). Until it
-names `merge.py` as an exception, a session in auto mode may be stopped there.
+Auto mode has its own rule against merges into `develop` (`autoMode.soft_deny` in `~/.claude/settings.json`). On
+2026-12-15 the user approved an exception (#92): `python3 -I ~/.claude/skills/codex-review/merge.py` alone may merge a reviewed
+branch into `develop` and push it, in a project whose `develop` holds `.agent-merge.json`. It was not tried: no
+project has opted in yet.
 
 ## Review
 
