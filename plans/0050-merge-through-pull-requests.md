@@ -23,8 +23,8 @@ all its conditions hold, the user otherwise.
 - **It takes `--pr N`** and reads the branch, its commit and its issue from GitHub. `--branch`, `--issue` and `--job` go.
 - **No approve job:** the user approves by merging the pull request. A draft is never merged, which is how the user holds
   one back.
-- **It merges nothing here:** it tests a merge commit made from GitHub's `develop`, then runs `gh pr merge --merge
-  --match-head-commit`. Checks of the local `develop`, of where `origin` pushes and of what a push would carry go, and so
+- **It merges nothing here:** it tests a merge commit made from GitHub's `develop`, then has GitHub's API merge
+  that commit of the branch, at once or not at all. Checks of the local `develop`, of where `origin` pushes and of what a push would carry go, and so
   does "merged here, but the push failed" (#86).
 - **`develop` has to be the default branch,** since only there does GitHub close the issue. Changes under `.github/`
   therefore always take the user's go, as they did before on a default branch, and the rule that read each workflow for
@@ -33,13 +33,26 @@ all its conditions hold, the user otherwise.
 ## Accepted costs
 
 - **GitHub cannot refuse because `develop` moved** in the second between the last check and the merge. `merge.py` then
-  compares what GitHub made with what was tested, and runs the gate on it if they differ. A failure is said, not undone.
+  compares the files GitHub's merge holds with those tested, and runs the gate on it if they differ. A failure is said,
+  not undone. The same goes for a pull request retargeted in that second: the script says that it is not in `develop`.
 - **The user's own merges are not checked by the script.** The evidence in the pull request stands for that, as before.
 - **GitHub's own auto-merge is not used:** on the free plan it exists for public repositories only.
 
+## Review
+
+Codex round R18, the whole branch, SANDBOX HELD.
+
+- **Fixed:** the merge went through `gh pr merge`, which can also arrange a later merge; `develop` was read through
+  whatever fetch setting `origin` has, and compared before the last checks; a merge by someone else could be reported as
+  this run's; the refusal of `main` and `master` as the branch, and two tests, had been dropped; two instructions were
+  unclear.
+- **Rejected:** that GitHub be made to enforce the conditions at the merge itself, which the free plan does not offer for
+  private repositories; and that the gate run again on GitHub's commit when its files are those tested.
+
 ## Verification
 
-- **On GitHub,** in a private repository made for this and since unused: a pull request was refused with no review and as
-  a draft, passed `--dry-run`, and was merged; GitHub closed its issue, and the board moved it to Done. `gh pr merge`
-  refused a commit that was not the branch's.
-- **Tests:** 24 for `merge.py`. Each of its 42 checks was then removed or inverted, one at a time, and a test failed each time.
+- **On GitHub,** in a private repository made for this: a pull request was refused with no review and as a draft, and
+  passed `--dry-run`; two were merged, the second with the script as fixed. GitHub closed their issues, and the board
+  moved them to Done.
+- **Tests:** 29 for `merge.py`. Its checks were removed or inverted one at a time, 42 before the review and 13 after it,
+  and a test failed each time.

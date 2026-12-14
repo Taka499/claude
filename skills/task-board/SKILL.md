@@ -23,7 +23,7 @@ A project that keeps its tasks on a GitHub board says so in its `CLAUDE.md`, and
 - **Ready work** is Todo with no open blocker, ordered by Priority, then oldest first. A job for the user is never ready work, and neither is an issue whose task-board block is malformed.
 - **A job for the user** is an issue of its own, of one of four kinds:
   - **decide:** the user picks one of 2 or 3 options;
-  - **approve:** a merge, with its push;
+  - **approve:** a merge, with its push, in a project that merges locally (through PRs, the user approves by merging);
   - **capture:** data the user collects;
   - **run:** a command only the user can run.
 
@@ -89,7 +89,7 @@ On 3, read the message and do not force the step another way. A step that failed
      `Closes #N` works only when the PR merges into the repository's **default** branch, so a Git-flow project makes `develop` its default branch on GitHub.
 
      If the user closes the PR without merging, `release` the issue.
-   - **By local merges:** only after the merge into the integration branch (`develop`, or `main` where that is the only branch), which the user approved, run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
+   - **By local merges,** in a project whose `CLAUDE.md` says so: only after the merge into the integration branch (`develop`, or `main` where that is the only branch), which the user approved, run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
 
    Either way, only the branch holding the claim closes the issue.
 
