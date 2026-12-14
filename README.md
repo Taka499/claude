@@ -73,7 +73,7 @@ Note the accident of good fortune in ADR 0003, and its limit. Because `~/.claude
   - `permissions.ask` holds `Bash(git -c *hooksPath*)`, `Bash(git -c *hook.*)`, `Bash(git --config-env*)` and `Bash(/usr/bin/git *)`, the plain forms that switch git's hook off for one command or run a git that ignores it;
   - it also holds `Bash(git branch -D *)`, `-f*`, `-M*`, `-C*`, `--force*` and `*--force*`, because `allow` holds `Bash(git branch *)`, which would let a forced delete or move through with no check at all. `-d` and `-m` lose no commit, so they ask no more (plan 0048);
   - and `Bash(git update-ref *)` and `Bash(git filter-branch *)`, which rewrite a branch the way the denied `rebase` and `reset --hard` do;
-  - a push to `main` or `master`, of tags or `--all`, and a deletion on the remote ask through rules in `ask`; forced and mirror pushes are denied. Any other push matches no rule: outside auto mode it prompts as an unlisted command, and in it the classifier judges. `gh pr merge` asks only in auto mode, through the classifier's `soft_deny`;
+  - a push to `main` or `master`, of tags or `--all`, and a deletion on the remote ask through rules in `ask`; forced and mirror pushes and `--no-verify` are denied. Any other push matches no rule: outside auto mode it prompts as an unlisted command, and in it the classifier judges. `gh pr merge` asks only in auto mode, through the classifier's `soft_deny`;
   - in auto mode, the classifier's `soft_deny` names protected-branch history and pushes (next bullet).
 
   Left open, knowingly:

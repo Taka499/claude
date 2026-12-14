@@ -639,10 +639,11 @@ class ClaimHolder(unittest.TestCase):
                          "feature/a")
 
     def test_ordinary_comments_are_ignored(self):
-        for marker in ("claim: feature/a\u00a0b in x", "release: feature/a\u00a0b: later"):  # git allows this space in a name
+        for marker in ("claim: feature/a\u00a0b in x", "release: feature/a\u00a0b: later", "claim: feature/a\u00a0"):  # git allows this space in a name
             said = [comment("task-board " + marker, "10:00")]
-            self.assertEqual(board.last_marker(said, "me")[1], "feature/a\u00a0b")
-            self.assertEqual(board.claim_holder(said, "me"), "feature/a\u00a0b" if "claim" in marker else None)
+            branch = "feature/a\u00a0b" if "b" in marker.split(":")[1] else "feature/a\u00a0"
+            self.assertEqual(board.last_marker(said, "me")[1], branch)
+            self.assertEqual(board.claim_holder(said, "me"), branch if "claim" in marker else None)
         self.assertIsNone(board.claim_holder([comment("looks good", "10:00")], "me"))
 
     def test_a_strangers_earlier_claim_does_not_count(self):

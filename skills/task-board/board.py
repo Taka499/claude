@@ -583,7 +583,7 @@ def claim_holder(comments: list, login: str):
     comment, and a stranger's marker comment must not take, block or end a claim."""
     holder = None
     for comment in own_comments(comments, login):
-        body = (comment.get("body") or "").strip()
+        body = (comment.get("body") or "").lstrip()
         if body.startswith(RELEASE) or body.startswith(DONE_MARK):
             holder = None
         elif body.startswith(CLAIM) and holder is None:
@@ -596,7 +596,7 @@ def last_marker(comments: list, login: str):
     None. Lets `done` recognise its own earlier, half-finished run."""
     last = None
     for comment in own_comments(comments, login):
-        body = (comment.get("body") or "").strip()
+        body = (comment.get("body") or "").lstrip()
         for kind, marker in (("claim", CLAIM), ("release", RELEASE), ("done", DONE_MARK)):
             if body.startswith(marker):
                 last = (kind, first_word(body[len(marker):].replace(":", " ")))

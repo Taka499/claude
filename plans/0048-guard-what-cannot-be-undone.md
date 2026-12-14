@@ -76,6 +76,12 @@ Codex round 1 (R5 in the record), on `89ea072`, the whole branch: seven findings
 - **Rejected:** two reported what this plan decides, files and public repositories that ask no more; one found that a bar
   line may be quoted with a line break in it, which is still that line.
 
+Codex round 2 (R6), on `735139a`, reading only those fixes: two of the four fixed, two not wholly, one new.
+
+- **Fixed:** the same space at the very end of a claim; a README line that left out the denied `git push --no-verify`.
+- **Rejected:** that origin's copy of the branch may be out of date here. If it equals the branch, origin has had that
+  commit.
+
 ## Verification
 
 Each new or kept condition has a test that fails without it: 19 changed or removed, one at a time, and each was caught.
