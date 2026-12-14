@@ -1,0 +1,157 @@
+#!/bin/sh
+# protect-push: Taka499/claude — git's pre-push hook guarding main, master and develop on the remote.
+#
+# A push may update a remote main, master or develop only with a fast-forward from the local branch of the
+# same name, whose new first-parent commits are all merges. Refused:
+#   - deleting the remote branch;
+#   - sending any other ref to it: a feature branch (`git push origin feat:develop`, or a configured
+#     refspec or upstream that maps the feature branch there), a tag, a commit named by hash;
+#   - a push that is not a fast-forward of what the remote holds (`--force`, `+refspec`, `--mirror`);
+#   - a fast-forward that adds a commit that is not a merge to the branch's first-parent line, or takes the
+#     old tip in only as a second parent (the same rule the reference-transaction hook applies locally);
+#   - a push whose remote tip is not in the local repository, since the fast-forward cannot be shown (fetch first);
+#   - a line from git this hook cannot read, rather than guessing which ref it names.
+# `HEAD:develop` counts as develop only while HEAD is develop.
+#
+# Why both the same local branch and the merge check: the reference-transaction hook (beside this file) keeps
+# local main, master and develop merge-only, but a git that ignores config-defined hooks (Apple's) or the
+# bypass can still put plain commits there; this hook checks what it sends rather than trusting that.
+# Git runs this for every push, however the command was spelled, after it has read the remote's refs and
+# before it sends anything; a non-zero exit refuses the whole push. Two things skip it: `git push --no-verify`,
+# and a hook.* setting given for the command (git -c hook.protect-push.enabled=false). core.hooksPath does not
+# skip a config-defined pre-push hook (git 2.56.1).
+#
+# Installed once per machine by git-hooks/install-global.sh in the Taka499/claude repository, as a hook
+# defined in ~/.gitconfig (git 2.56 runs it; Apple's git 2.50 ignores config-defined hooks).
+
+is_zero() { case "$1" in *[!0]*) return 1 ;; *) return 0 ;; esac; }
+is_oid() {
+    case "$1" in '' | *[!0-9a-f]*) return 1 ;; esac
+    [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
+}
+
+# Judge the real commits, as the reference-transaction hook does: replacement objects and graft files can
+# make a rewrite look like a fast-forward, and the commit-graph cache answers ancestry questions on its own.
+GIT_NO_REPLACE_OBJECTS=1
+GIT_GRAFT_FILE=/dev/null
+export GIT_NO_REPLACE_OBJECTS GIT_GRAFT_FILE
+git() { command git -c core.commitGraph=false -c advice.graftFileDeprecated=false "$@"; }
+
+# Only the user's own repositories, read the same way as the reference-transaction hook: some remote's fetch
+# or push URL is on github.com with the owner Taka499 or tia-tools. The push's own destination ($2) counts as
+# one of them, so a push by URL to the user's repository is judged from a clone whose remotes are foreign. A
+# repository whose remotes and destination are all local paths (a bare repository on this machine) counts
+# as the user's too. Elsewhere, leave the push alone. An SSH host alias (a Host entry standing for
+# github.com) is not recognised, as in the reference-transaction hook.
+#
+# A local path, as git reads one on this platform: file://, or no scheme and either no colon or a slash before
+# the first colon. Anything else (a drive letter included: macOS git reads C:/x as host C) (scheme://, or scp-like host:path) is a network URL, and only
+# a network URL can name a GitHub owner: `github.com/Taka499/x.git` written as a relative path is local.
+is_local_url() {
+    case "$1" in
+        file://*) return 0 ;;
+        *://*) return 1 ;;
+    esac
+    case "${1%%:*}" in
+        "$1" | */*) return 0 ;;
+    esac
+    return 1
+}
+own=no
+all_local=yes
+urls=$(printf '%s\n' "${2:-}"; command git remote -v 2>/dev/null |
+    sed -nE 's/^[^	]*	(.*) \((fetch|push)\)( \[[^]]*\])?$/\1/p')
+while IFS= read -r url; do
+    [ -n "$url" ] || continue
+    is_local_url "$url" && continue
+    all_local=no
+    owner=$(printf '%s\n' "$url" | tr '[:upper:]' '[:lower:]' |
+        sed -nE 's#^([a-z0-9+.-]+://)?([^@/]*@)?(www\.)?github\.com(:[0-9]+)?[:/]+([^/]+)/.*#\5#p')
+    case "$owner" in
+        taka499 | tia-tools) own=yes ;;
+    esac
+done <<EOF
+$urls
+EOF
+[ "$own" = yes ] || [ "$all_local" = yes ] || { cat > /dev/null; exit 0; }
+
+status=0
+refuse() {
+    echo "protect-push: refusing to $2 ${1#refs/heads/} on $remote: ${3:-a remote main, master or develop takes only a fast-forward from the local branch of the same name}" >&2
+    status=1
+}
+remote=${1:-the remote}
+# A mirror remote deletes remote branches the local repository lacks, and git leaves those deletions out of
+# what it tells this hook. So a remote configured as a mirror takes no push here. `git push --mirror` given
+# on the command line cannot be seen at all; the GitHub ruleset and Claude Code's deny rules cover that.
+if [ "$(git config --type=bool --get "remote.$remote.mirror" 2>/dev/null)" = true ]; then
+    echo "protect-push: refusing to push to $remote: it is configured as a mirror, whose deletions this hook cannot see" >&2
+    exit 1
+fi
+unreadable() {
+    echo "protect-push: refusing this push to $remote: cannot read git's line \"$1\", so cannot tell which remote ref it updates" >&2
+    status=1
+}
+
+# Each line is "<local ref> <local oid> <remote ref> <remote oid>". The local ref is the source as the user
+# spelled it, and may hold spaces (`feat^{/work on}:develop`), so the line is read from the right: the last
+# three fields never do. A line that does not come out as two object names and a full remote ref is refused.
+while IFS= read -r line || [ -n "$line" ]; do
+    remote_oid=${line##* }; rest=${line% *}
+    remote_ref=${rest##* }; rest=${rest% *}
+    local_oid=${rest##* }; local_ref=${rest% *}
+    if ! is_oid "$remote_oid" || ! is_oid "$local_oid" || [ "$rest" = "$local_oid" ]; then
+        unreadable "$line"
+        continue
+    fi
+    case "$remote_ref" in
+        refs/*) ;;
+        *) unreadable "$line"; continue ;;
+    esac
+    case "$remote_ref" in
+        refs/heads/*) ;;
+        *) continue ;;
+    esac
+    name=${remote_ref#refs/heads/}
+    case "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" in
+        main | master | develop) ;;
+        *) continue ;;
+    esac
+    if is_zero "$local_oid"; then
+        refuse "$remote_ref" "delete"
+        continue
+    fi
+    if [ "$local_ref" = HEAD ]; then
+        local_ref=$(git symbolic-ref -q HEAD) || local_ref=HEAD
+    fi
+    if [ "$local_ref" != "refs/heads/$name" ]; then
+        refuse "$remote_ref" "send $local_ref to"
+        continue
+    fi
+    # The name alone is the source as spelled, which a newline in it (`:/<message search>`) can forge into a
+    # line of its own; the object pushed must also be that branch's tip here.
+    if [ "$local_oid" != "$(git show-ref --verify --hash "refs/heads/$name" 2>/dev/null)" ]; then
+        refuse "$remote_ref" "send a commit other than the local $name to"
+        continue
+    fi
+    is_zero "$remote_oid" && continue
+    if ! git cat-file -e "$remote_oid^{commit}" 2>/dev/null; then
+        refuse "$remote_ref" "update" "its remote tip is not in this repository, so no fast-forward can be shown; fetch first"
+        continue
+    fi
+    if ! git merge-base --is-ancestor "$remote_oid" "$local_oid"; then
+        refuse "$remote_ref" "rewind or rewrite"
+        continue
+    fi
+    [ "$remote_oid" = "$local_oid" ] && continue
+    added=$(git rev-list --first-parent "$remote_oid..$local_oid")
+    if [ "$(git rev-parse "$(printf '%s\n' "$added" | tail -n 1)^1")" != "$remote_oid" ]; then
+        refuse "$remote_ref" "replace the first-parent history of"
+        continue
+    fi
+    if [ -n "$(git rev-list --first-parent --max-parents=1 "$remote_oid..$local_oid")" ]; then
+        refuse "$remote_ref" "add a commit that is not a merge to"
+    fi
+done
+
+exit "$status"

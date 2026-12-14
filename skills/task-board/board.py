@@ -31,6 +31,7 @@ Usage:
                             [--summary TEXT] [--holds-up 298,301] [--note TEXT]   (a job for the user: plan 0036)
     python3 -I board.py answer N --quote "the user's own words"   (closes a job, only on the user's typed words)
     python3 -I board.py job-state N [--json]
+    python3 -I board.py holder N                                (OWNER/REPO#N, and the branch that holds the claim)
     python3 -I board.py progress N --branch BRANCH --goal TEXT --step S --of M --now TEXT --next TEXT
     python3 -I board.py note N (--decided | --finding) --text TEXT
     python3 -I board.py page                                    (draw the attention page, where .task-board.json names one)
@@ -571,17 +572,22 @@ def own_comments(comments: list, login: str) -> list:
     return sorted(own, key=lambda comment: comment["createdAt"])
 
 
+def first_word(text: str) -> str:
+    """Up to the first ASCII space: git allows the others in a branch name."""
+    return ((text.encode().split() or [b""])[0]).decode()
+
+
 def claim_holder(comments: list, login: str):
     """The branch holding the claim: the earliest claim comment since the last release or done comment, or None.
     Only comments written by `login`, the account every session acts as, count. On a public repository anyone can
     comment, and a stranger's marker comment must not take, block or end a claim."""
     holder = None
     for comment in own_comments(comments, login):
-        body = (comment.get("body") or "").strip()
+        body = (comment.get("body") or "").lstrip()
         if body.startswith(RELEASE) or body.startswith(DONE_MARK):
             holder = None
         elif body.startswith(CLAIM) and holder is None:
-            holder = body[len(CLAIM):].split()[0] if body[len(CLAIM):].split() else ""
+            holder = first_word(body[len(CLAIM):])
     return holder
 
 
@@ -590,11 +596,10 @@ def last_marker(comments: list, login: str):
     None. Lets `done` recognise its own earlier, half-finished run."""
     last = None
     for comment in own_comments(comments, login):
-        body = (comment.get("body") or "").strip()
+        body = (comment.get("body") or "").lstrip()
         for kind, marker in (("claim", CLAIM), ("release", RELEASE), ("done", DONE_MARK)):
             if body.startswith(marker):
-                words = body[len(marker):].replace(":", " ").split()
-                last = (kind, words[0] if words else "")
+                last = (kind, first_word(body[len(marker):].replace(":", " ")))
     return last
 
 
@@ -1294,6 +1299,7 @@ def parse_args(argv: list) -> argparse.Namespace:
     state = steps.add_parser("job-state")
     state.add_argument("number", type=int)
     state.add_argument("--json", action="store_true")
+    steps.add_parser("holder").add_argument("number", type=int)
     progress = steps.add_parser("progress")
     progress.add_argument("number", type=int)
     progress.add_argument("--branch", required=True)
@@ -1449,6 +1455,8 @@ def main(argv: list, gh: Gh | None = None, cwd: Path | None = None, environ: dic
             print(json.dumps(found) if args.json else
                   f"#{found['number']} {found['kind']}: {found['state']}"
                   + (f", answered {found['answer']}" if found["answer"] else ""))
+        elif args.step == "holder":
+            print(f"{board.config.repo}#{args.number} {board.holder(args.number) or ''}".rstrip(" "))
         elif args.step == "progress":
             board.progress(args.number, args.branch, {"goal": args.goal, "step": args.step_number, "of": args.of,
                                                       "now": args.now, "next": args.next})

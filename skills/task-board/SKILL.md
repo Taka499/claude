@@ -109,7 +109,7 @@ On 3, read the message and do not force the step another way. A step that failed
    - **After a resume** under a new session, the words are not in the current transcript; ask the user to type them again.
    - **A refusal** (exit 3) says why; never answer in the user's place.
 
-   `board.py job-state 312` prints a job's state, and the answer that closed it.
+   `board.py job-state 312` prints a job's state, and the answer that closed it. `board.py holder 298` prints the issue as `owner/repo#298`, and the branch that holds its claim.
 9. **Progress, by the branch holding the claim:** `board.py progress 298 --branch <branch> --goal "…" --step 3 --of 5 --now "…" --next "…"`.
 10. **A coordinator's own call, or a finding:** `board.py note 298 --decided --text "…"` or `--finding`. This is a marked comment on any open issue; the page lists it under Since you last looked.
 

@@ -49,3 +49,13 @@ The user chose, on 2026-12-05, to resolve the push conflict by loosening the rul
 ## Open
 
 - `autoMode.environment` in `settings.json` names Taka499/claude as the only trusted repository and `origin`, although the file applies to every project and `CLAUDE.md` § Git Operations puts every repository under `Taka499` or `tia-tools`. In other projects the classifier may treat their own `origin` as untrusted. Widening it widens a trust boundary, so it is left to the user.
+
+## Merged with master (2026-12-14)
+
+The branch waited on one decision: what protects the remote `main`, `master` and `develop` once a feature-branch push no
+longer asks. The `pre-push` hook of plan 0045 (#77) is that protection: on those branches it accepts only a fast-forward
+from the local branch of the same name whose new commits are merges, however the push was spelled. So "it guards no push"
+under What is lost no longer holds.
+
+Plan 0048 has since shortened the permission lists. The rules under Changes for a push to `develop`, and some spellings of
+a forced push, are gone or merged into others; `README.md` describes the lists as they are now.
