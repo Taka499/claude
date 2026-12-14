@@ -1228,10 +1228,12 @@ class JobsAndPage(unittest.TestCase):
                  "--next", "x"],
                 ["ask", "--kind", "approve", "--title", "merge it", "--summary", "checks green"],
                 ["job-state", "9", "--json"],
+                ["holder", "3"],
                 ["note", "3", "--decided", "--text", "a call"],
                 ["answer", "9", "--quote", "#9 approve"],
                 ["page"])]
-        self.assertEqual(codes, [0, 0, 0, 0, 0, 0], out.getvalue())
+        self.assertEqual(codes, [0] * 7, out.getvalue())
+        self.assertIn("\nfeature/x\n", out.getvalue())
         self.assertIn("#3: step 2 of 4", out.getvalue())
         self.assertIn("answered #9: approve", out.getvalue())
         self.assertEqual(board.block_of(next(e for e in gh.issues if e["number"] == 3))[0]["step"], 2)

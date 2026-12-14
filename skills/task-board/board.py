@@ -31,6 +31,7 @@ Usage:
                             [--summary TEXT] [--holds-up 298,301] [--note TEXT]   (a job for the user: plan 0036)
     python3 -I board.py answer N --quote "the user's own words"   (closes a job, only on the user's typed words)
     python3 -I board.py job-state N [--json]
+    python3 -I board.py holder N                                (the branch that holds the claim; nothing when none does)
     python3 -I board.py progress N --branch BRANCH --goal TEXT --step S --of M --now TEXT --next TEXT
     python3 -I board.py note N (--decided | --finding) --text TEXT
     python3 -I board.py page                                    (draw the attention page, where .task-board.json names one)
@@ -1294,6 +1295,7 @@ def parse_args(argv: list) -> argparse.Namespace:
     state = steps.add_parser("job-state")
     state.add_argument("number", type=int)
     state.add_argument("--json", action="store_true")
+    steps.add_parser("holder").add_argument("number", type=int)
     progress = steps.add_parser("progress")
     progress.add_argument("number", type=int)
     progress.add_argument("--branch", required=True)
@@ -1449,6 +1451,8 @@ def main(argv: list, gh: Gh | None = None, cwd: Path | None = None, environ: dic
             print(json.dumps(found) if args.json else
                   f"#{found['number']} {found['kind']}: {found['state']}"
                   + (f", answered {found['answer']}" if found["answer"] else ""))
+        elif args.step == "holder":
+            print(board.holder(args.number) or "")
         elif args.step == "progress":
             board.progress(args.number, args.branch, {"goal": args.goal, "step": args.step_number, "of": args.of,
                                                       "now": args.now, "next": args.next})
