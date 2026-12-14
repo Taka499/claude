@@ -34,6 +34,7 @@ cat notes.txt
 
 # The task board and gh, as far as verdict.py asks them: the answers of jobs, and which issues there are.
 BOARD = """import json, os, sys
+if sys.argv[1] == "holder": sys.exit(print(open(os.environ["STATE"] + "/holder").read(), end=""))
 answers = json.load(open(os.path.join(os.path.dirname(__file__), "answers.json")))
 if sys.argv[2] not in answers: sys.exit("is not a job")
 kind, _, said = (answers[sys.argv[2]] or "").rpartition(":")  # "decide:approve" is a choice with that name
@@ -704,6 +705,10 @@ class WhatStaysOpen(Case):
         self.review(LGTM)
         self.check(1, "F1 [P1] a bug (R1): open")
 
+    def test_codex_is_asked_about_rules_made_looser(self):
+        """Plan 0048: merge.py no longer asks about such files, so the review has to name the change."""
+        self.assertIn("loosens a rule that work here is checked by", self.request(self.begin()))
+
     def test_a_file_name_is_data_in_the_prompt(self):
         """The security review of round 14's fix: a name with a line break put a line of its own into the prompt."""
         snapshot = self.clone()
@@ -978,8 +983,9 @@ class Sorting(Case):
 
     def test_a_fix_says_what_it_breaks(self):
         self.review(P1)
-        self.sort("R1", "F1", "fix", "--breaks", "it could be faster", code=1, text="not in the bar")
-        for breaks in ("never passes  while a finding", "correctness", "security"):
+        for part in ("it could be faster", "e", "never passes while a finding", "while a finding is open Out of scope: speed"):
+            self.sort("R1", "F1", "fix", "--breaks", part, code=1, text="is not a line of the bar")
+        for breaks in ("check never passes  while a finding is open", "correctness", "security"):
             self.sort("R1", "F1", "fix", "--breaks", breaks)
         self.check(1, "F1 [P1] a bug (R1): to fix, seen")
 
@@ -991,7 +997,7 @@ class Sorting(Case):
             self.sort(*leave, code=1, text=f"its area is {area}, so this takes the user's answer")
             self.sort(*leave, "--job", "8", code=1, text="the user has not answered it")
             self.sort(*leave, "--job", "9", code=1, text="the user has declined it")
-            self.sort(*leave, "--job", "6", code=1, text="job #6: is not a job")
+            self.sort(*leave, "--job", "6", code=1, text="#6: is not a job")
             self.sort(*leave, "--job", "7")
             self.state(f"left, #12: seen (#7: A)")
         self.check(0)
@@ -1040,7 +1046,7 @@ class Sorting(Case):
     def test_an_issue_must_exist(self):
         self.review(P1)
         self.sort("R1", "F1", "leave", "--issue", "901", code=1, text="issue #901: no issue 901")
-        self.sort("R1", "F1", "ask", "--issue", "12", code=1, text="job #12: is not a job")
+        self.sort("R1", "F1", "ask", "--issue", "12", code=1, text="#12: is not a job")
 
     def test_a_settled_finding_raised_again_is_not_settled_alone(self):
         self.jobs(j7="A")

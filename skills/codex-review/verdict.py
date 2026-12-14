@@ -95,6 +95,8 @@ data-loss, or other.
 For each, evidence: a command you ran and what it printed, a chain of file:line references that proves it, or a rule
 quoted from the repository; and fix: the smallest change that resolves it. A finding you cannot back with evidence has
 severity UNVERIFIED, and does not block.
+Where the change loosens a rule that work here is checked by (a lint, type, test or CI setting, a limit, a test removed,
+skipped or weakened), report that as a P2 and say what now gets through, even where the change gives a reason.
 
 {bar}{earlier}
 
@@ -507,13 +509,16 @@ def in_full(db: sqlite3.Connection, item: dict) -> str:
     return "\n".join(lines)
 
 
+def board(repo: str, step: str, number: int, *more: str) -> str:
+    run = subprocess.run([sys.executable, "-I", BOARD, step, str(number), *more], cwd=repo, capture_output=True, text=True)
+    if run.returncode:
+        raise Refused(f"the task board, {step} #{number}: {(run.stderr or run.stdout).strip()}")
+    return run.stdout
+
+
 def job_state(repo: str, job: int) -> dict:
     """The kind of a job of the task board, and what the user answered; the board checks that the words are theirs."""
-    run = subprocess.run([sys.executable, "-I", BOARD, "job-state", str(job), "--json"], cwd=repo, capture_output=True,
-                         text=True)
-    if run.returncode:
-        raise Refused(f"job #{job}: {(run.stderr or run.stdout).strip()}")
-    return json.loads(run.stdout)
+    return json.loads(board(repo, "job-state", job, "--json"))
 
 
 def answer(repo: str, job: int) -> str:
@@ -758,9 +763,10 @@ def cmd_sort(args: argparse.Namespace) -> int:
     if found["severity"] == "UNREAD" and args.how != "reject":
         raise Refused(f"F{args.finding} asks for an answer to be read: raise what you find in it, then reject this one")
     if args.how == "fix" and breaks not in ("correctness", "security") and not any(
-            breaks in printable(row["bar"]) for row in db.execute(f"select bar from round where id in ({marks})", still)):
-        raise Refused("--breaks is not in the bar of the round that raised it: quote the line it breaks, or say correctness"
-                      " or security. If it breaks nothing written down, leave it")
+            breaks == printable(line) for row in db.execute(f"select bar from round where id in ({marks})", still)
+            for line in row["bar"].splitlines()):
+        raise Refused("--breaks is not a line of the bar of the round that raised it: quote the whole line, or say"
+                      " correctness or security. If it breaks nothing written down, leave it")
     asked = [row["issue"] for row in db.execute(
         f"select issue from sorted where how = 'ask' and finding = ? and raised_by in ({marks})", (args.finding, *still))]
     again = db.execute(f"select 1 from offered where settled and finding = ? and round in ({marks})",

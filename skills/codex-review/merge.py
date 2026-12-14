@@ -1,4 +1,4 @@
-"""Merge a reviewed branch into develop without asking the user, when every condition of plan 0047 holds.
+"""Merge a reviewed branch into develop without asking the user, when every condition below holds (plans 0047 and 0048).
 
     merge.py --repo R --branch B --issue N [--job J] [--dry-run]
 
@@ -9,18 +9,18 @@ A project opts in with .agent-merge.json, committed on develop:
 verify is the project's whole gate, as a list of words, run at the root of a fresh checkout of the merged result, so it
 has to set up what it needs. ask lists further paths, a folder with its slash, whose change still takes the user's go.
 
-verify's own words that name a file are such paths too, and so are those a known runner reads (RUNNERS). A folder is
-not: it is what the gate checks, and most branches add to it. List whatever else decides what it checks.
+What a merge into develop changes can be undone, so little takes the user's go. A project whose develop deploys or
+publishes when it is pushed should not opt in.
 
 It stops at the first condition that does not hold, and says which:
 1. develop's own .agent-merge.json opts the project in. The branch's copy does not count.
-2. develop is checked out, where this also finds the task board's settings; develop and the branch are here as they are
-   on origin; and the branch is not itself a protected one.
-3. The user's go is not needed, or given: the repository origin pushes to is private, since a push to a public one
-   publishes; and the merge changes none of ASK or the project's own. Otherwise --job names the
-   job in which the user approved it: one to approve, which holds up issue N and names the branch's
-   commit in its title, by its first 12 characters.
-4. No open issue, a job for the user included, blocks issue N.
+2. develop is checked out, where this also finds the task board's settings; origin pushes where it fetches from; develop
+   and the branch are here as they are on origin; and the branch is not itself a protected one.
+3. The user's go is not needed, or given: the merge changes none of ASK or the project's own, nor a
+   workflow that a push starts, which the push of develop would run, nor any CI where develop is the default branch,
+   from which scheduled jobs run. Otherwise --job names the job in which the user approved it: one to
+   approve, which holds up issue N and names the branch's commit in its title, by its first 12 characters.
+4. The branch holds the claim on issue N, and no open issue, a job for the user included, blocks it.
 5. verdict.py check passes: the review read all that would merge, and nothing is left to fix.
 6. verify passes on the merge commit itself, made apart from any branch, and leaves no tracked file changed. Nothing of
    the branch runs before this, a hook included.
@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -46,15 +47,10 @@ from verdict import Refused, answers, commit, git
 INTO = "develop"
 PROTECTED = ("main", "master", "develop")
 CONFIG = ".agent-merge.json"
-# Where a name in a path says that the change is to what guards the work, or to secrets. A folder ends in a slash.
-ASK = (CONFIG, ".claude/", ".github/", ".githooks/", ".husky/", "git-hooks/", "secrets/", "CLAUDE.md", "AGENTS.md",
-       ".mcp.json", ".gitattributes", ".gitmodules", "CODEOWNERS")
-
-# The files in its folder from which a runner takes what to do.
-PYTHON = ("pyproject.toml", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg")
-RUNNERS = {"make": ("GNUmakefile", "makefile", "Makefile"), "just": ("justfile", "Justfile", ".justfile"),
-           "nox": ("noxfile.py",), "cargo": ("Cargo.toml",), "uv": (*PYTHON, "uv.toml"), "pytest": PYTHON, "tox": PYTHON,
-           **dict.fromkeys(("npm", "npx", "pnpm", "yarn", "bun"), ("package.json",))}
+# Names in a path that say the change runs code on the user's machine, holds secrets, or sets these conditions. A folder
+# ends in a slash.
+ASK = (CONFIG, ".claude/", ".mcp.json", ".githooks/", ".husky/", "git-hooks/", "secrets/")
+CI = ".github/"
 
 
 def gh(repo: str, *args: str) -> str:
@@ -88,6 +84,13 @@ def touched(paths: set[str], ask: list[str]) -> list[str]:
     return sorted(path for path in paths if needs(path))
 
 
+def on_push(workflow: str) -> bool:
+    """Whether a push starts it: its `on`, up to the next key at the margin, names push as a key or an item."""
+    text = re.sub(r"(^|\s)#.*", r"\1", workflow, flags=re.M)
+    on = re.search(r"""^["']?on["']?\s*:(.*?)(?=^[\w"']|\Z)""", text, re.M | re.S)
+    return bool(on and re.search(r"""(^|[\s\[{,"'])push(?=[\s\]},:"']|$)""", on[1]))
+
+
 def tip(repo: str, branch: str) -> str:
     here, there = commit(repo, f"refs/heads/{branch}"), commit(repo, f"refs/remotes/origin/{branch}")
     if here != there:
@@ -119,6 +122,9 @@ def merge(args: argparse.Namespace) -> int:
                   if f"branch refs/heads/{INTO}" in entry.splitlines()), None)
     if place is None:
         raise Refused(f"no checkout has {INTO}: switch the main one to it")
+    source, target = (git(place, "remote", "get-url", *push, "origin") for push in ((), ("--push", "--all")))
+    if source != target:  # the branch may not be there yet, so this would publish it
+        raise Refused(f"origin pushes to {target}, not only to where it fetches from, {source}")
     git(place, "fetch", "--quiet", "--prune", "origin")
     base = tip(place, INTO)
     config = settings(place, base)
@@ -153,8 +159,8 @@ def merge(args: argparse.Namespace) -> int:
         print(f"merged here, NOT pushed: {INTO} has moved on from {merged[:12]}, which is what was tested", file=sys.stderr)
         return 3
     print(f"{said}\nmerged {args.branch} into {INTO}: {merged[:12]}")
-    push = subprocess.run(["git", "-C", place, "push", "--quiet", "origin", f"refs/heads/{INTO}:refs/heads/{INTO}"],
-                          capture_output=True, text=True)
+    push = subprocess.run(["git", "-C", place, "push", "--quiet", "--no-follow-tags", "--no-recurse-submodules",
+                           "origin", f"refs/heads/{INTO}:refs/heads/{INTO}"], capture_output=True, text=True)
     if push.returncode:
         print(f"merged here, NOT pushed: {push.stderr.strip()}", file=sys.stderr)
         return 3
@@ -164,18 +170,19 @@ def merge(args: argparse.Namespace) -> int:
 
 def allowed(args: argparse.Namespace, place: str, base: str, rev: str, merged: str, config: dict) -> str:
     """Conditions 3 to 5; what they rest on, to be printed."""
-    name, visibility = gh(place, "repo", "view", git(place, "remote", "get-url", "--push", "origin"), "--json",
-                          "nameWithOwner,visibility", "--jq", '"\\(.nameWithOwner) \\(.visibility)"').split()
+    name, default = gh(place, "repo", "view", git(place, "remote", "get-url", "origin"), "--json",
+                       "nameWithOwner,defaultBranchRef", "--jq", '"\\(.nameWithOwner) \\(.defaultBranchRef.name)"').split()
     holds = [line.split(" ", 2) for line in gh(
         place, "api", "--paginate", f"repos/{name}/issues/{args.issue}/dependencies/blocked_by", "--jq",
         '.[] | "\\(.number) \\(.state) \\(.title)"').splitlines()]
     changed = {path for path in git(place, "diff", "--no-renames", "--name-only", "-z", base, merged).split("\0") if path}
-    reasons = [f"it changes {path}" for path in touched(changed, config["ask"] + [
-        name for word in config["verify"] for name in (os.path.normpath(word), *RUNNERS.get(os.path.basename(word), ()))])]
-    if visibility != "PRIVATE":
-        reasons.append(f"{name} is not private, so the push publishes")
-    if reasons:
-        why = "it takes the user's go: " + "; ".join(reasons)
+    workflows = git(place, "diff", "--no-renames", "--diff-filter=d", "--name-only", "-z", base, merged, "--",
+                    CI + "workflows/").split("\0")
+    pushed = [path for path in workflows
+              if path.endswith((".yml", ".yaml")) and on_push(git(place, "show", f"{merged}:{path}"))]
+    risky = sorted({*touched(changed, config["ask"] + [CI] * (default == INTO)), *pushed})
+    if risky:
+        why = "it takes the user's go: it changes " + ", ".join(risky)
         if args.job is None:
             raise Refused(f"{why}. File a job to approve it, holding up #{args.issue} and naming {rev[:12]} in its title, and"
                           " give it with --job")
@@ -184,6 +191,9 @@ def allowed(args: argparse.Namespace, place: str, base: str, rev: str, merged: s
                 number == str(args.job) and rev[:12] in title for number, _, title in holds):
             raise Refused(f"{why}. Job #{args.job} is not the user's approval of #{args.issue}: it is a job to"
                           f" {job['kind']}, answered {job['answer']}, and has to hold up that issue and name the commit, {rev[:12]}, in its title")
+    holder = verdict.board(place, "holder", args.issue).rstrip("\n")
+    if holder != f"{name}#{args.issue} {args.branch}":
+        raise Refused(f"{args.branch} has to hold the claim on {name}#{args.issue}; the board says: {holder}")
     waits = [f"#{number} {title}" for number, state, title in holds if state == "open"]
     if waits:
         raise Refused(f"#{args.issue} waits for " + "; ".join(waits))
@@ -191,7 +201,7 @@ def allowed(args: argparse.Namespace, place: str, base: str, rev: str, merged: s
                             base, "--rev", rev], capture_output=True, text=True)
     if check.returncode:
         raise Refused(f"the review is not finished: {(check.stderr or check.stdout).strip()}")
-    return check.stdout.strip() + (f"\nwith the user's go in job #{args.job}" if reasons else "")
+    return check.stdout.strip() + (f"\nwith the user's go in job #{args.job}" if risky else "")
 
 
 def verify(tried: str, merged: str, command: list[str]) -> None:

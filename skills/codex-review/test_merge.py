@@ -10,11 +10,11 @@ import sys
 import test_verdict
 from test_verdict import ENV, HERE, LGTM, P1, finding, message
 
-# Answers from $STATE: the repository's visibility, and what blocks the issue.
+# Answers from $STATE: the repository's default branch, and what blocks the issue.
 GH = """#!/bin/sh
 [ -e "$STATE/late" ] && sh "$STATE/late"
 case "$1 $2" in
-  "repo view") [ "$3" = "$ORIGIN" ] && echo "o/r $(cat "$STATE/visibility")";;
+  "repo view") [ "$3" = "$ORIGIN" ] && echo "o/r $(cat "$STATE/default")";;
   "issue view") exit 0;;
   "api --paginate") [ "$3" = "repos/o/r/issues/79/dependencies/blocked_by" ] && cat "$STATE/blocked";;
   *) exit 1;;
@@ -29,7 +29,8 @@ class Merging(test_verdict.Case):
         shutil.copy(os.path.join(HERE, "merge.py"), os.path.dirname(self.tool))
         self.write(os.path.join(self.temp, "skills", "bin"), "gh", GH)
         self.env["STATE"] = self.temp
-        self.write(self.temp, "visibility", "PRIVATE\n")
+        self.write(self.temp, "default", "main\n")
+        self.write(self.temp, "holder", "o/r#79 feat\n")
         self.write(self.temp, "blocked", "")
         self.env["ORIGIN"] = self.origin = os.path.join(self.temp, "origin.git")
         subprocess.run(["git", "init", "-q", "--bare", self.origin], env=ENV, check=True)
@@ -151,7 +152,7 @@ class Merging(test_verdict.Case):
 
     def test_what_takes_the_users_go(self):
         self.jobs(j7="approve", j8="A", j9="decline", j10=None, j11="decide:approve")
-        for path in (".claude/settings.json", "app/.env.local", "CLAUDE.md", "sub/CLAUDE.md", ".agent-merge.json",
+        for path in (".claude/settings.json", "app/.env.local", ".mcp.json", ".agent-merge.json", ".husky/pre-commit",
                      "x/secrets/a", "billing/a.py", "one.cfg"):
             with self.subTest(path):
                 self.git("switch", "-q", "-C", "feat", "develop")
@@ -172,7 +173,8 @@ class Merging(test_verdict.Case):
 
     def test_what_only_looks_like_it_needs_no_go(self):
         os.makedirs(os.path.join(self.repo, "docs/billing"))
-        self.commit("harmless", **{"docs/billing/a": "1", "one.cfg.md": "1", "secrets": "a file", "CLAUDE.md.txt": "1"})
+        self.commit("harmless", **{"docs/billing/a": "1", "one.cfg.md": "1", "secrets": "a file", "CLAUDE.md": "1", "Makefile": "check:",
+                                 "lint.config.ts": "{}"})
         self.ready()
         self.merge_it(0, "pushed develop")
 
@@ -214,26 +216,6 @@ class Merging(test_verdict.Case):
         self.ready()
         self.merge_it(1, "feat is")
 
-    def test_a_branch_that_changes_the_gate_itself(self):
-        self.opt_in({"verify": ["sh", "tools/verify.sh"], "ask": []})
-        os.makedirs(os.path.join(self.repo, "tools"))
-        self.commit("an easier gate", **{"tools/verify.sh": "true"})
-        self.ready()
-        self.merge_it(1, "it changes tools/verify.sh")
-
-    def test_what_a_runner_reads_decides_the_gate_too(self):
-        """Codex round 2 of plan 0047: `make check` is what the Makefile says, and ./x is x."""
-        os.makedirs(os.path.join(self.repo, "tools"))
-        for verify, path in ((["make", "check"], "Makefile"), (["make", "check"], "GNUmakefile"),
-                             (["uv", "run", "pytest"], "pytest.ini"), (["npm", "test"], "package.json"),
-                             (["./tools/verify.sh"], "tools/verify.sh")):
-            with self.subTest(path):
-                self.opt_in({"verify": verify, "ask": []})
-                self.git("switch", "-q", "-C", "feat", "develop")
-                self.commit("an easier gate", **{path: "check:\n\ttrue\n"})
-                self.git("push", "-q", "-f", "origin", "develop", "feat")
-                self.merge_it(1, f"it changes {path}")
-
     def test_no_hook_of_the_branch_runs_before_the_review_is_finished(self):
         self.git("config", "core.hooksPath", ".githooks")
         os.makedirs(os.path.join(self.repo, ".githooks"))
@@ -255,10 +237,71 @@ class Merging(test_verdict.Case):
         self.ready()
         self.merge_it(1, "is no longer on develop")
 
-    def test_a_public_repository_publishes(self):
+    def test_ci_takes_the_users_go_only_where_develop_is_the_default_branch(self):
+        os.makedirs(os.path.join(self.repo, ".github/workflows"))
+        self.commit("ci", **{".github/workflows/nightly.yml": "on: schedule"})
         self.ready()
-        self.write(self.temp, "visibility", "PUBLIC\n")
-        self.merge_it(1, "the push publishes")
+        self.write(self.temp, "default", "develop\n")
+        self.merge_it(1, "it takes the user's go: it changes .github/workflows/nightly.yml")
+        self.write(self.temp, "default", "main\n")
+        self.merge_it(0, "pushed develop")
+
+    def test_a_workflow_that_a_push_starts_takes_the_users_go(self):
+        """It runs from develop's own file, so merge.py's push would start it, whatever the default branch is."""
+        path = ".github/workflows/a b.yml"
+        for text, asks in (("on:\n  push:\n    branches: [develop]\n", True), ("on: push\n", True), ("on: [pull_request, push]\n", True),
+                           ("'on':\r\n  - push\r\n", True), ("on:\n  [\n    release, push\n  ]\n", True), ('"on": {"push": {}}\n', True),
+                           ("name: x\non:\n- release\n- push # now\n", True), ("on:\n  {release: {},\n   push: {}}\njobs: {}\n", True),
+                           ("on: release # not on push\njobs:\n  push:\n    steps: []\n", False),
+                           ("on:\n  release:\n    types: [push-it]\n# push\njobs: {}\n", False),
+                           ("on: pull_request\njobs:\n  a:\n    steps:\n      - run: git push\n      - push-it: 1\n", False)):
+            with self.subTest(text):
+                self.git("switch", "-q", "-C", "feat", "develop")
+                os.makedirs(os.path.join(self.repo, ".github/workflows"), exist_ok=True)
+                self.commit("ci", **{path: text, "work.txt": "3"})
+                self.git("push", "-q", "-f", "origin", "develop", "feat")
+                self.merge_it(1, f"it changes {path}" if asks else "the review is not finished")
+        self.git("switch", "-q", "-C", "feat", "develop")
+        os.makedirs(os.path.join(self.repo, ".github/workflows"), exist_ok=True)
+        self.commit("no workflow", **{".github/workflows/notes.md": "on: push\n"})
+        self.git("push", "-q", "-f", "origin", "develop", "feat")
+        self.merge_it(1, "the review is not finished")
+        self.git("switch", "-q", "develop")
+        os.makedirs(os.path.join(self.repo, ".github/workflows"), exist_ok=True)
+        self.commit("a deploy", **{path: "on: push\n"})
+        self.git("switch", "-q", "-C", "feat", "develop")
+        self.commit("not touched", **{"work.txt": "4"})
+        self.git("push", "-q", "-f", "origin", "develop", "feat")
+        self.merge_it(1, "the review is not finished")
+        self.git("rm", "-q", path)
+        self.commit("gone")
+        self.git("push", "-q", "-f", "origin", "develop", "feat")
+        self.merge_it(1, "the review is not finished")
+
+    def test_another_issue_than_the_branchs_own(self):
+        self.ready()
+        for holder in ("o/r#79 fix/other", "o/r#79", "o/other#79 feat", "o/r#79 feat\u00a0"):
+            self.write(self.temp, "holder", holder + "\n")
+            self.merge_it(1, f"feat has to hold the claim on o/r#79; the board says: {holder}")
+        self.write(self.temp, "holder", "o/r#79 feat\n")
+        self.merge_it(0, "pushed develop")
+
+    def test_only_develop_is_pushed(self):
+        """Codex round 8: a git setting can add tags, which can release."""
+        self.ready()
+        self.git("config", "push.followTags", "true")
+        self.git("tag", "-a", "v1", "-m", "not yet", "feat")
+        self.merge_it(0, "pushed develop")
+        self.assertEqual(self.git("tag", repo=self.origin), "")
+
+    def test_a_push_that_goes_elsewhere(self):
+        """Codex round 5: the branch may be published there for the first time."""
+        self.ready()
+        self.git("remote", "set-url", "--push", "origin", os.path.join(self.temp, "public.git"))
+        self.merge_it(1, "origin pushes to")
+        self.git("remote", "set-url", "--push", "origin", self.origin)
+        self.git("remote", "set-url", "--add", "--push", "origin", os.path.join(self.temp, "public.git"))
+        self.merge_it(1, "origin pushes to")
 
     def test_an_open_job_holds_it(self):
         self.ready()
