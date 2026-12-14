@@ -25,7 +25,7 @@ This is the user-level `~/.claude/CLAUDE.md`, applied to every project on this m
 - MUST check the current branch before making changes; if it differs from what the task implies, ask which branch to use.
 - MUST branch from an up-to-date base: `git fetch` first, every time, then branch from `origin/<base>`, or from the local base once it is checked not to be behind. After a pull request is merged on GitHub, the local base is behind.
 - Before merging a feature branch, MUST re-check where the default branch is — other sessions and worktrees move it while you work. If it moved, merge it into the feature branch first, resolve and re-verify there (tests, type-check, build), and only then merge into the default branch, so the default branch never holds a half-resolved state.
-- Asking to merge a feature branch into the integration or default branch MUST bring the evidence, because the merge is where the user now reviews: the checks green on the merged result, the `/codex-review` verdict on the branch's whole diff with every finding fixed or answered (where the repository may send its diff to OpenAI), and no decision still open. The user should be able to approve without reading the diff.
+- Asking to merge a feature branch into the integration or default branch MUST bring the evidence, because the merge is where the user now reviews: the checks green on the merged result, the `/codex-review` verdict on the branch's whole diff with every finding fixed or answered, and no decision still open. The user should be able to approve without reading the diff.
 - Follow Git-flow by default: feature branches, merge commits (no squash), the default branch receives only merges. A repository's own `CLAUDE.md` wins where it differs.
 - NEVER use `git add .` or add whole directories — add affected files individually; leave untracked files as they are.
 - NEVER delete untracked files.
@@ -99,7 +99,7 @@ Prefer these user-level skills over doing the work by hand:
 - **End-of-task capture of session learnings** → `/harvest-session`
 - **Park an idea without building it** → `/backlog` (into the board's Triage where a project keeps its tasks on one)
 - **Work a project's tasks on its GitHub board** → `task-board` (what is ready, claim, file follow-ups, close with evidence, through one helper; and a board's setup, by script)
-- **Second opinion on a diff before committing** → `/codex-review` (Codex reviews a snapshot, and the repository is checked afterwards, because "read-only" is only a request to it; note the diff and its context leave the machine)
+- **Second opinion on a diff before committing** → `/codex-review` (Codex reviews a snapshot, and the repository is checked afterwards, because "read-only" is only a request to it)
 - **Explain a concept the user is confused about as a page they can read** → `explainer` (self-contained HTML, built up from zero to their own case, English / 日本語 / 中文 switcher, technical terms kept in English)
 
 ## Stack Notes
