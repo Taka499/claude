@@ -36,9 +36,13 @@ What Anthropic publishes (read on 2026-12-14):
 | Can be undone | code, docs, `CLAUDE.md`, a merge into `develop` | one review |
 
 **`merge.py` asks only for** `.claude/`, `.mcp.json`, git hooks, `.env` files, `secrets/`, `.agent-merge.json`, the
-project's own `ask` list, and CI where `develop` is the default branch. Elsewhere scheduled jobs run from `main`, which
-the user releases. Pushing a branch to a public repository has already published it, so merging it publishes nothing
-more. Replayed, gakumas-supportcards would have asked 0 times in 66.
+project's own `ask` list, any CI where `develop` is the default branch, and everywhere a changed workflow that a push
+starts. Elsewhere scheduled jobs run from `main`, which the user releases, but a push runs the workflow of the branch
+pushed, so `merge.py`'s own push could start a deploy (a comment on PR #89). Asking on every workflow instead would be 33
+questions in 404 past merges of six projects, 17 of them in gakumas-supportcards' 66. This asks 11 times, each on a
+deploy workflow. Pushing a branch to a public repository has already published it, so merging it publishes nothing
+more. Replayed, gakumas-supportcards would have asked 4
+times in 66.
 
 **Codex is asked to report a loosened rule** as a P2, so it has to be sorted.
 
@@ -59,7 +63,8 @@ issue with nothing open.
   an earlier version let 17% through (Anthropic's engineering post, 2026-03-25).
 - A branch that loosens a rule merges unless the review stops it. The change can be undone, and the release to `main` is
   still the user's.
-- A project whose `develop` deploys when pushed must not opt in. Nothing checks this.
+- A project whose `develop` deploys when pushed must not opt in. Nothing checks this, but a branch that would make it one
+  asks. Not seen: a change to a script or a called workflow that such a workflow already runs.
 
 ## Not done
 
@@ -82,10 +87,13 @@ Codex round 2 (R6), on `735139a`, reading only those fixes: two of the four fixe
 - **Rejected:** that origin's copy of the branch may be out of date here. If it equals the branch, origin has had that
   commit.
 
+Codex round 3 (R7), on `a72b03f`: LGTM. The comment on PR #89 then changed what the branch promises, so the bar was
+written anew and the whole branch read once more; that round is in the pull request.
+
 ## Verification
 
-Each new or kept condition has a test that fails without it: 19 changed or removed, one at a time, and each was caught.
-The new tests were seen to fail against the old code first. On 2026-12-14: 144 tests of `/codex-review` and 195 of
+Each new or kept condition has a test that fails without it: 24 changed or removed, one at a time, and each was caught.
+The new tests were seen to fail against the old code first. On 2026-12-14: 145 tests of `/codex-review` and 195 of
 `task-board` pass. The settings file was compared with its backup: only the two lists differ, 23 ask and 45 deny.
 
 The last review round and what `check` printed are in the pull request.

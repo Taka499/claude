@@ -16,8 +16,9 @@ It stops at the first condition that does not hold, and says which:
 1. develop's own .agent-merge.json opts the project in. The branch's copy does not count.
 2. develop is checked out, where this also finds the task board's settings; origin pushes where it fetches from; develop and the branch are here as they are
    on origin; and the branch is not itself a protected one.
-3. The user's go is not needed, or given: the merge changes none of ASK or the project's own, nor CI where develop is the
-   default branch, from which scheduled jobs run. Otherwise --job names the job in which the user approved it: one to
+3. The user's go is not needed, or given: the merge changes none of ASK or the project's own, nor a
+   workflow that a push starts, which the push of develop would run, nor any CI where develop is the default branch,
+   from which scheduled jobs run. Otherwise --job names the job in which the user approved it: one to
    approve, which holds up issue N and names the branch's commit in its title, by its first 12 characters.
 4. The branch holds the claim on issue N, and no open issue, a job for the user included, blocks it.
 5. verdict.py check passes: the review read all that would merge, and nothing is left to fix.
@@ -49,6 +50,8 @@ CONFIG = ".agent-merge.json"
 # ends in a slash.
 ASK = (CONFIG, ".claude/", ".mcp.json", ".githooks/", ".husky/", "git-hooks/", "secrets/")
 CI = ".github/"
+# A workflow's line that names push as what starts it: a key or list item of its own, or on the line of `on`.
+PUSH = r"""^[[:space:]]*(-[[:space:]]+)?["']?push["']?[[:space:]]*([]:,#]|$)|^["']?on["']?[[:space:]]*:.*[^a-z_]push([^a-z_]|$)"""
 
 
 def gh(repo: str, *args: str) -> str:
@@ -167,7 +170,9 @@ def allowed(args: argparse.Namespace, place: str, base: str, rev: str, merged: s
         place, "api", "--paginate", f"repos/{name}/issues/{args.issue}/dependencies/blocked_by", "--jq",
         '.[] | "\\(.number) \\(.state) \\(.title)"').splitlines()]
     changed = {path for path in git(place, "diff", "--no-renames", "--name-only", "-z", base, merged).split("\0") if path}
-    risky = touched(changed, config["ask"] + [CI] * (default == INTO))
+    _, started = answers(place, "grep", "-lzE", PUSH, merged, "--", CI + "workflows/")
+    pushed = changed & {name.removeprefix(f"{merged}:") for name in started.split("\0")}
+    risky = sorted({*touched(changed, config["ask"] + [CI] * (default == INTO)), *pushed})
     if risky:
         why = "it takes the user's go: it changes " + ", ".join(risky)
         if args.job is None:

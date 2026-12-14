@@ -246,6 +246,30 @@ class Merging(test_verdict.Case):
         self.write(self.temp, "default", "main\n")
         self.merge_it(0, "pushed develop")
 
+    def test_a_workflow_that_a_push_starts_takes_the_users_go(self):
+        """It runs from develop's own file, so merge.py's push would start it, whatever the default branch is."""
+        path = ".github/workflows/a b.yml"
+        for text, asks in (("on:\n  push:\n    branches: [develop]\n", True), ("on: push\n", True), ("on: [pull_request, push]\n", True),
+                           ("'on':\r\n  - push\r\n", True), ("on:\n  [\n    push,\n    release\n  ]\n", True), ('"on": {"push": {}}\n', True),
+                           ("on: pull_request\njobs:\n  a:\n    steps:\n      - run: git push\n      - push-it: 1\n", False)):
+            with self.subTest(text):
+                self.git("switch", "-q", "-C", "feat", "develop")
+                os.makedirs(os.path.join(self.repo, ".github/workflows"), exist_ok=True)
+                self.commit("ci", **{path: text, "work.txt": "3"})
+                self.git("push", "-q", "-f", "origin", "develop", "feat")
+                self.merge_it(1, f"it changes {path}" if asks else "the review is not finished")
+        self.git("switch", "-q", "develop")
+        os.makedirs(os.path.join(self.repo, ".github/workflows"), exist_ok=True)
+        self.commit("a deploy", **{path: "on: push\n"})
+        self.git("switch", "-q", "-C", "feat", "develop")
+        self.commit("not touched", **{"work.txt": "4"})
+        self.git("push", "-q", "-f", "origin", "develop", "feat")
+        self.merge_it(1, "the review is not finished")
+        self.git("rm", "-q", path)
+        self.commit("gone")
+        self.git("push", "-q", "-f", "origin", "develop", "feat")
+        self.merge_it(1, "the review is not finished")
+
     def test_another_issue_than_the_branchs_own(self):
         self.ready()
         for holder in ("o/r#79 fix/other", "o/r#79", "o/other#79 feat", "o/r#79 feat\u00a0"):
