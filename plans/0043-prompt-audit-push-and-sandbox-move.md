@@ -62,5 +62,5 @@ a forced push, are gone or merged into others; `README.md` describes the lists a
 
 Codex reviewed the whole merged branch (R10 in the record, on `29ba4ea`). **Fixed:** the pointer in `CLAUDE.md` to the
 sandbox rules names private fetches too; `CLAUDE.md`, `README.md` and the `task-board` skill say that `merge.py` pushes
-`develop` and may be followed by `done`; the skill's PR step no longer fixes `develop` as the base, which is wrong in this
+`develop` and, once it has (exit 0), may be followed by `done`; the skill's PR step no longer fixes `develop` as the base, which is wrong in this
 repository. **Rejected:** that the push permission removes an approval, which is this plan's decision.

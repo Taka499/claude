@@ -89,7 +89,7 @@ On 3, read the message and do not force the step another way. A step that failed
      `Closes #N` works only when the PR merges into the repository's **default** branch, so a Git-flow project makes `develop` its default branch on GitHub.
 
      If the user closes the PR without merging, `release` the issue.
-   - **By local merges:** only after the merge into the integration branch (`develop`, or `main` where that is the only branch), which the user approved or `merge.py` made (global `CLAUDE.md` § Git Operations), run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
+   - **By local merges:** only after the merge into the integration branch (`develop`, or `main` where that is the only branch), which the user approved or `merge.py` made and pushed (exit 0; global `CLAUDE.md` § Git Operations), run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
 
    Either way, only the branch holding the claim closes the issue.
 
