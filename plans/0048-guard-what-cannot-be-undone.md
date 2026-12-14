@@ -66,10 +66,20 @@ issue with nothing open.
 A deny rule on commands that write the board's answer marker, so that a session cannot write the user's answer by
 mistake: for the user to decide. A failed push: #86.
 
+## Review
+
+Codex round 1 (R5 in the record), on `89ea072`, the whole branch: seven findings to sort; SANDBOX HELD.
+
+- **Fixed, each first shown by a failing test or in the text:** a push address other than the one fetched from is
+  refused, since the branch may never have been there; the board and origin have to name the same repository; a no-break
+  space no longer cuts a branch name short in a claim; two README lines and one in `CLAUDE.md` had old rules.
+- **Rejected:** two reported what this plan decides, files and public repositories that ask no more; one found that a bar
+  line may be quoted with a line break in it, which is still that line.
+
 ## Verification
 
-Each new or kept condition has a test that fails without it: 14 changed or removed, one at a time, and each was caught.
-The new tests were seen to fail against the old code first. On 2026-12-14: 143 tests of `/codex-review` and 195 of
+Each new or kept condition has a test that fails without it: 19 changed or removed, one at a time, and each was caught.
+The new tests were seen to fail against the old code first. On 2026-12-14: 144 tests of `/codex-review` and 195 of
 `task-board` pass. The settings file was compared with its backup: only the two lists differ, 23 ask and 45 deny.
 
 The last review round and what `check` printed are in the pull request.

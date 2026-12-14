@@ -30,7 +30,7 @@ class Merging(test_verdict.Case):
         self.write(os.path.join(self.temp, "skills", "bin"), "gh", GH)
         self.env["STATE"] = self.temp
         self.write(self.temp, "default", "main\n")
-        self.write(self.temp, "holder", "feat\n")
+        self.write(self.temp, "holder", "o/r#79 feat\n")
         self.write(self.temp, "blocked", "")
         self.env["ORIGIN"] = self.origin = os.path.join(self.temp, "origin.git")
         subprocess.run(["git", "init", "-q", "--bare", self.origin], env=ENV, check=True)
@@ -248,11 +248,20 @@ class Merging(test_verdict.Case):
 
     def test_another_issue_than_the_branchs_own(self):
         self.ready()
-        for holder in ("fix/other\n", ""):
-            self.write(self.temp, "holder", holder)
-            self.merge_it(1, "feat does not hold the claim on #79")
-        self.write(self.temp, "holder", "feat\n")
+        for holder in ("o/r#79 fix/other", "o/r#79", "o/other#79 feat", "o/r#79 feat\u00a0"):
+            self.write(self.temp, "holder", holder + "\n")
+            self.merge_it(1, f"feat has to hold the claim on o/r#79; the board says: {holder}")
+        self.write(self.temp, "holder", "o/r#79 feat\n")
         self.merge_it(0, "pushed develop")
+
+    def test_a_push_that_goes_elsewhere(self):
+        """Codex round 5: the branch may be published there for the first time."""
+        self.ready()
+        self.git("remote", "set-url", "--push", "origin", os.path.join(self.temp, "public.git"))
+        self.merge_it(1, "origin pushes to")
+        self.git("remote", "set-url", "--push", "origin", self.origin)
+        self.git("remote", "set-url", "--add", "--push", "origin", os.path.join(self.temp, "public.git"))
+        self.merge_it(1, "origin pushes to")
 
     def test_an_open_job_holds_it(self):
         self.ready()

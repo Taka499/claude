@@ -639,6 +639,10 @@ class ClaimHolder(unittest.TestCase):
                          "feature/a")
 
     def test_ordinary_comments_are_ignored(self):
+        for marker in ("claim: feature/a\u00a0b in x", "release: feature/a\u00a0b: later"):  # git allows this space in a name
+            said = [comment("task-board " + marker, "10:00")]
+            self.assertEqual(board.last_marker(said, "me")[1], "feature/a\u00a0b")
+            self.assertEqual(board.claim_holder(said, "me"), "feature/a\u00a0b" if "claim" in marker else None)
         self.assertIsNone(board.claim_holder([comment("looks good", "10:00")], "me"))
 
     def test_a_strangers_earlier_claim_does_not_count(self):
@@ -1233,7 +1237,7 @@ class JobsAndPage(unittest.TestCase):
                 ["answer", "9", "--quote", "#9 approve"],
                 ["page"])]
         self.assertEqual(codes, [0] * 7, out.getvalue())
-        self.assertIn("\nfeature/x\n", out.getvalue())
+        self.assertIn("#3 feature/x\n", out.getvalue())
         self.assertIn("#3: step 2 of 4", out.getvalue())
         self.assertIn("answered #9: approve", out.getvalue())
         self.assertEqual(board.block_of(next(e for e in gh.issues if e["number"] == 3))[0]["step"], 2)

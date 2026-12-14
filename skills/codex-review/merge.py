@@ -14,7 +14,7 @@ publishes when it is pushed should not opt in.
 
 It stops at the first condition that does not hold, and says which:
 1. develop's own .agent-merge.json opts the project in. The branch's copy does not count.
-2. develop is checked out, where this also finds the task board's settings; develop and the branch are here as they are
+2. develop is checked out, where this also finds the task board's settings; origin pushes where it fetches from; develop and the branch are here as they are
    on origin; and the branch is not itself a protected one.
 3. The user's go is not needed, or given: the merge changes none of ASK or the project's own, nor CI where develop is the
    default branch, from which scheduled jobs run. Otherwise --job names the job in which the user approved it: one to
@@ -113,6 +113,9 @@ def merge(args: argparse.Namespace) -> int:
                   if f"branch refs/heads/{INTO}" in entry.splitlines()), None)
     if place is None:
         raise Refused(f"no checkout has {INTO}: switch the main one to it")
+    source, target = (git(place, "remote", "get-url", *push, "origin") for push in ((), ("--push", "--all")))
+    if source != target:  # the branch may not be there yet, so this would publish it
+        raise Refused(f"origin pushes to {target}, not only to where it fetches from, {source}")
     git(place, "fetch", "--quiet", "--prune", "origin")
     base = tip(place, INTO)
     config = settings(place, base)
@@ -158,7 +161,7 @@ def merge(args: argparse.Namespace) -> int:
 
 def allowed(args: argparse.Namespace, place: str, base: str, rev: str, merged: str, config: dict) -> str:
     """Conditions 3 to 5; what they rest on, to be printed."""
-    name, default = gh(place, "repo", "view", git(place, "remote", "get-url", "--push", "origin"), "--json",
+    name, default = gh(place, "repo", "view", git(place, "remote", "get-url", "origin"), "--json",
                        "nameWithOwner,defaultBranchRef", "--jq", '"\\(.nameWithOwner) \\(.defaultBranchRef.name)"').split()
     holds = [line.split(" ", 2) for line in gh(
         place, "api", "--paginate", f"repos/{name}/issues/{args.issue}/dependencies/blocked_by", "--jq",
@@ -175,8 +178,9 @@ def allowed(args: argparse.Namespace, place: str, base: str, rev: str, merged: s
                 number == str(args.job) and rev[:12] in title for number, _, title in holds):
             raise Refused(f"{why}. Job #{args.job} is not the user's approval of #{args.issue}: it is a job to"
                           f" {job['kind']}, answered {job['answer']}, and has to hold up that issue and name the commit, {rev[:12]}, in its title")
-    if verdict.board(place, "holder", args.issue).strip() != args.branch:
-        raise Refused(f"{args.branch} does not hold the claim on #{args.issue}: give the branch's own issue")
+    holder = verdict.board(place, "holder", args.issue).rstrip("\n")
+    if holder != f"{name}#{args.issue} {args.branch}":
+        raise Refused(f"{args.branch} has to hold the claim on {name}#{args.issue}; the board says: {holder}")
     waits = [f"#{number} {title}" for number, state, title in holds if state == "open"]
     if waits:
         raise Refused(f"#{args.issue} waits for " + "; ".join(waits))
