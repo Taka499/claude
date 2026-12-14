@@ -46,7 +46,7 @@ python3 -I ~/.claude/skills/task-board/board.py <step> …
 
 `gh` runs with whatever login it has:
 - **with Claude Code's sandbox off,** the user's own;
-- **where the sandbox is on,** the project's token from its `GH_CONFIG_DIR` (global `CLAUDE.md` § Git Operations).
+- **where the sandbox is on,** the project's token from its `GH_CONFIG_DIR` (`~/.claude/docs/claude-code.md` § `gh` and git under the sandbox).
 
 A board needs the login's `project` scope. Without it every step fails with `requires one of the following scopes: ['read:project']`, and the user adds it once with `gh auth refresh -h github.com -s project`.
 
@@ -82,14 +82,14 @@ On 3, read the message and do not force the step another way. A step that failed
 5. **Stopping before it is done:** `release N --branch <branch> --reason "…"`. It returns to Todo with your reason as a comment. Only the branch holding the claim may release it.
 6. **Done:** a finished branch that is not merged yet is not Done. Which way the issue closes depends on how the project merges. Its `CLAUDE.md` says which.
    - **Through PRs:**
-     1. Push the branch; a push asks the user.
-     2. Open a PR into the integration branch, sandboxed: `gh pr create --base develop --title … --body "Closes #N"`. Follow it with the evidence the merge request needs: checks, the Codex verdict, the ExecPlan.
+     1. Push the branch: a plain `git push` to its same-named branch on `origin`, which an approved task may do without asking (global `CLAUDE.md` § Git Operations), unless the project's own `CLAUDE.md` wants pushes asked.
+     2. Open a PR into the integration branch, sandboxed: `gh pr create --base <integration branch> --title … --body "Closes #N"`, with `develop` in a Git-flow project and the default branch where the project has no `develop`. Follow it with the evidence the merge request needs: checks, the Codex verdict, the ExecPlan.
      3. The user merges it on GitHub. GitHub then closes the issue, and the board's "Item closed" workflow moves it to Done; there is nothing to run.
 
      `Closes #N` works only when the PR merges into the repository's **default** branch, so a Git-flow project makes `develop` its default branch on GitHub.
 
      If the user closes the PR without merging, `release` the issue.
-   - **By local merges:** only after the user-approved merge into the integration branch (`develop`, or `main` where that is the only branch), run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
+   - **By local merges:** only after the merge into the integration branch (`develop`, or `main` where that is the only branch), which the user approved or `merge.py` made and pushed (exit 0; global `CLAUDE.md` § Git Operations), run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
 
    Either way, only the branch holding the claim closes the issue.
 
@@ -192,7 +192,7 @@ Every step reads the board first and changes only what differs. So a rerun finis
 
 **Two things the script never does:**
 - **GitHub's auto-add is never turned on.** No API can, and `sync` does its work. A board set up earlier by hand may keep it; with `file`'s race fixed it does no harm.
-- **The tokens are never touched.** While the sandbox is on, a project's token must also reach the repository: add it to the owner's token for that visibility on GitHub's token page (`~/.config/gh-tokens/<owner>-public` or `-private`, per global `CLAUDE.md` § Git Operations). No API can add a repository to a token. The token needs:
+- **The tokens are never touched.** While the sandbox is on, a project's token must also reach the repository: add it to the owner's token for that visibility on GitHub's token page (`~/.config/gh-tokens/<owner>-public` or `-private`, per `~/.claude/docs/claude-code.md` § `gh` and git under the sandbox). No API can add a repository to a token. The token needs:
   - **Repository permissions:** Issues and Pull requests, Read and write;
   - **Organization permissions,** for an organization's board:
     - **Projects, Read and write.** It reaches every board of the organization: while a public token holds it, no board of that owner may hold private data;
