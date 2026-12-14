@@ -14,8 +14,8 @@ publishes when it is pushed should not opt in.
 
 It stops at the first condition that does not hold, and says which:
 1. develop's own .agent-merge.json opts the project in. The branch's copy does not count.
-2. develop is checked out, where this also finds the task board's settings; origin pushes where it fetches from; develop and the branch are here as they are
-   on origin; and the branch is not itself a protected one.
+2. develop is checked out, where this also finds the task board's settings; origin pushes where it fetches from; develop
+   and the branch are here as they are on origin; and the branch is not itself a protected one.
 3. The user's go is not needed, or given: the merge changes none of ASK or the project's own, nor a
    workflow that a push starts, which the push of develop would run, nor any CI where develop is the default branch,
    from which scheduled jobs run. Otherwise --job names the job in which the user approved it: one to
@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -50,8 +51,6 @@ CONFIG = ".agent-merge.json"
 # ends in a slash.
 ASK = (CONFIG, ".claude/", ".mcp.json", ".githooks/", ".husky/", "git-hooks/", "secrets/")
 CI = ".github/"
-# A workflow's line that names push as what starts it: a key or list item of its own, or on the line of `on`.
-PUSH = r"""^[[:space:]]*(-[[:space:]]+)?["']?push["']?[[:space:]]*([]:,#]|$)|^["']?on["']?[[:space:]]*:.*[^a-z_]push([^a-z_]|$)"""
 
 
 def gh(repo: str, *args: str) -> str:
@@ -83,6 +82,13 @@ def touched(paths: set[str], ask: list[str]) -> list[str]:
             name[:-1] in parts[:-1] if name.endswith("/") else name == parts[-1] for name in ASK) or any(
             path.startswith(name) if name.endswith("/") else path == name for name in ask)
     return sorted(path for path in paths if needs(path))
+
+
+def on_push(workflow: str) -> bool:
+    """Whether a push starts it: its `on`, up to the next key at the margin, names push as a key or an item."""
+    text = re.sub(r"(^|\s)#.*", r"\1", workflow, flags=re.M)
+    on = re.search(r"""^["']?on["']?\s*:(.*?)(?=^[\w"']|\Z)""", text, re.M | re.S)
+    return bool(on and re.search(r"""(^|[\s\[{,"'])push(?=[\s\]},:"']|$)""", on[1]))
 
 
 def tip(repo: str, branch: str) -> str:
@@ -153,8 +159,8 @@ def merge(args: argparse.Namespace) -> int:
         print(f"merged here, NOT pushed: {INTO} has moved on from {merged[:12]}, which is what was tested", file=sys.stderr)
         return 3
     print(f"{said}\nmerged {args.branch} into {INTO}: {merged[:12]}")
-    push = subprocess.run(["git", "-C", place, "push", "--quiet", "origin", f"refs/heads/{INTO}:refs/heads/{INTO}"],
-                          capture_output=True, text=True)
+    push = subprocess.run(["git", "-C", place, "push", "--quiet", "--no-follow-tags", "--no-recurse-submodules",
+                           "origin", f"refs/heads/{INTO}:refs/heads/{INTO}"], capture_output=True, text=True)
     if push.returncode:
         print(f"merged here, NOT pushed: {push.stderr.strip()}", file=sys.stderr)
         return 3
@@ -170,8 +176,10 @@ def allowed(args: argparse.Namespace, place: str, base: str, rev: str, merged: s
         place, "api", "--paginate", f"repos/{name}/issues/{args.issue}/dependencies/blocked_by", "--jq",
         '.[] | "\\(.number) \\(.state) \\(.title)"').splitlines()]
     changed = {path for path in git(place, "diff", "--no-renames", "--name-only", "-z", base, merged).split("\0") if path}
-    _, started = answers(place, "grep", "-lzE", PUSH, merged, "--", CI + "workflows/")
-    pushed = changed & {name.removeprefix(f"{merged}:") for name in started.split("\0")}
+    workflows = git(place, "diff", "--no-renames", "--diff-filter=d", "--name-only", "-z", base, merged, "--",
+                    CI + "workflows/").split("\0")
+    pushed = [path for path in workflows
+              if path.endswith((".yml", ".yaml")) and on_push(git(place, "show", f"{merged}:{path}"))]
     risky = sorted({*touched(changed, config["ask"] + [CI] * (default == INTO)), *pushed})
     if risky:
         why = "it takes the user's go: it changes " + ", ".join(risky)

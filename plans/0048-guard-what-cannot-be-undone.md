@@ -1,6 +1,6 @@
 # Plan: guard what cannot be undone
 
-Issue #88. 2026-12-14. Changes plan 0047's merge rule (its Design 6, condition 3) and decision D2 of plan 0044.
+Issue #88. 2026-12-14. Changes plan 0047's merge rule (its Design 6, conditions 2 to 4) and decision D2 of plan 0044.
 
 ## Why
 
@@ -88,12 +88,22 @@ Codex round 2 (R6), on `735139a`, reading only those fixes: two of the four fixe
   commit.
 
 Codex round 3 (R7), on `a72b03f`: LGTM. The comment on PR #89 then changed what the branch promises, so the bar was
-written anew and the whole branch read once more; that round is in the pull request.
+written anew and the whole branch read once more.
+
+Codex round 4 (R8), on `c9157e6`, the whole branch:
+
+- **Fixed, each first shown by a failing test:** the workflow check read lines, so it missed a trigger list written over
+  several, and asked for a job named `push`; it now reads the `on` block. The push of `develop` sends no tag and no
+  submodule, whatever git's settings say.
+- **Rejected:** that a board may spell its repository in other letters: it then finds no issue, so no claim can be made.
+  That an approval in another repository may be taken for this one: it names the commit.
+
+The last round is in the pull request.
 
 ## Verification
 
-Each new or kept condition has a test that fails without it: 24 changed or removed, one at a time, and each was caught.
-The new tests were seen to fail against the old code first. On 2026-12-14: 145 tests of `/codex-review` and 195 of
+Each new or kept condition has a test that fails without it: 27 changed or removed, one at a time, and each was caught.
+The new tests were seen to fail against the old code first. On 2026-12-14: 146 tests of `/codex-review` and 195 of
 `task-board` pass. The settings file was compared with its backup: only the two lists differ, 23 ask and 45 deny.
 
-The last review round and what `check` printed are in the pull request.
+What `check` printed is in the pull request.

@@ -250,7 +250,10 @@ class Merging(test_verdict.Case):
         """It runs from develop's own file, so merge.py's push would start it, whatever the default branch is."""
         path = ".github/workflows/a b.yml"
         for text, asks in (("on:\n  push:\n    branches: [develop]\n", True), ("on: push\n", True), ("on: [pull_request, push]\n", True),
-                           ("'on':\r\n  - push\r\n", True), ("on:\n  [\n    push,\n    release\n  ]\n", True), ('"on": {"push": {}}\n', True),
+                           ("'on':\r\n  - push\r\n", True), ("on:\n  [\n    release, push\n  ]\n", True), ('"on": {"push": {}}\n', True),
+                           ("name: x\non:\n- release\n- push # now\n", True), ("on:\n  {release: {},\n   push: {}}\njobs: {}\n", True),
+                           ("on: release # not on push\njobs:\n  push:\n    steps: []\n", False),
+                           ("on:\n  release:\n    types: [push-it]\n# push\njobs: {}\n", False),
                            ("on: pull_request\njobs:\n  a:\n    steps:\n      - run: git push\n      - push-it: 1\n", False)):
             with self.subTest(text):
                 self.git("switch", "-q", "-C", "feat", "develop")
@@ -258,6 +261,11 @@ class Merging(test_verdict.Case):
                 self.commit("ci", **{path: text, "work.txt": "3"})
                 self.git("push", "-q", "-f", "origin", "develop", "feat")
                 self.merge_it(1, f"it changes {path}" if asks else "the review is not finished")
+        self.git("switch", "-q", "-C", "feat", "develop")
+        os.makedirs(os.path.join(self.repo, ".github/workflows"), exist_ok=True)
+        self.commit("no workflow", **{".github/workflows/notes.md": "on: push\n"})
+        self.git("push", "-q", "-f", "origin", "develop", "feat")
+        self.merge_it(1, "the review is not finished")
         self.git("switch", "-q", "develop")
         os.makedirs(os.path.join(self.repo, ".github/workflows"), exist_ok=True)
         self.commit("a deploy", **{path: "on: push\n"})
@@ -277,6 +285,14 @@ class Merging(test_verdict.Case):
             self.merge_it(1, f"feat has to hold the claim on o/r#79; the board says: {holder}")
         self.write(self.temp, "holder", "o/r#79 feat\n")
         self.merge_it(0, "pushed develop")
+
+    def test_only_develop_is_pushed(self):
+        """Codex round 8: a git setting can add tags, which can release."""
+        self.ready()
+        self.git("config", "push.followTags", "true")
+        self.git("tag", "-a", "v1", "-m", "not yet", "feat")
+        self.merge_it(0, "pushed develop")
+        self.assertEqual(self.git("tag", repo=self.origin), "")
 
     def test_a_push_that_goes_elsewhere(self):
         """Codex round 5: the branch may be published there for the first time."""
