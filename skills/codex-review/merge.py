@@ -15,7 +15,7 @@ publishes when it is pushed should not opt in.
 It stops at the first condition that does not hold, and says which. The pull request then stays open, until the cause is
 fixed or the user merges it:
 1. develop's own .agent-merge.json opts the project in. The branch's copy does not count.
-2. The pull request is open and no draft, and goes from a branch of this repository into develop, the default branch, so
+2. The pull request is open and no draft, and goes from a feature branch of this repository into develop, the default branch, so
    that GitHub closes its one issue. The branch is here as it is there.
 3. The merge changes nothing that takes the user's go: ASK, or the project's own.
 4. The branch holds the claim on that issue, and no open issue, a job for the user included, blocks it.
@@ -42,11 +42,12 @@ import verdict
 from verdict import Refused, answers, commit, git
 
 INTO = "develop"
+PROTECTED = ("main", "master", "develop")
 CONFIG = ".agent-merge.json"
 # Names in a path that say the change runs code on the user's machine or in CI, holds secrets, or sets these conditions.
 # A folder ends in a slash.
 ASK = (CONFIG, ".claude/", ".mcp.json", ".githooks/", ".husky/", "git-hooks/", ".github/", "secrets/")
-PULL = "state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,closingIssuesReferences,mergeCommit"
+PULL = "state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,closingIssuesReferences"
 
 
 def gh(repo: str, *args: str) -> str:
@@ -62,6 +63,12 @@ def pull(repo: str, number: int) -> dict:
 
 def origin(repo: str) -> str:
     return git(repo, "remote", "get-url", "origin")
+
+
+def named(repo: str) -> list[str]:
+    """The repository's name with its owner, and its default branch."""
+    return gh(repo, "repo", "view", origin(repo), "--json", "nameWithOwner,defaultBranchRef", "--jq",
+              '"\\(.nameWithOwner) \\(.defaultBranchRef.name)"').split()
 
 
 def settings(repo: str, base: str) -> dict:
@@ -113,30 +120,30 @@ def merge(repo: str, number: int, dry_run: bool) -> int:
     config = settings(repo, base)
     merged, said = allowed(repo, number, base, config)
     verify(repo, merged, config["verify"])
-    if develop(repo) != base:
-        raise Refused(f"{INTO} moved while verify ran: run this again")
+    rev = commit(repo, f"{merged}^2")
     again, said = allowed(repo, number, base, config)
-    if commit(repo, f"{again}^2") != commit(repo, f"{merged}^2"):
-        raise Refused("the branch moved while verify ran: run this again")
+    if (develop(repo), commit(repo, f"{again}^2")) != (base, rev):
+        raise Refused(f"{INTO} or the branch moved while verify ran: run this again")
     print(said)
     if dry_run:
         print(f"would merge pull request #{number}")
         return 0
-    run = subprocess.run(["gh", "pr", "merge", str(number), "--repo", origin(repo), "--merge", "--match-head-commit",
-                          commit(repo, f"{merged}^2")], cwd=repo, capture_output=True, text=True)
-    try:
-        after = pull(repo, number)
+    try:  # this call merges at once or not at all, where gh pr merge can also leave it to happen later
+        made = gh(repo, "api", "--method", "PUT", f"repos/{named(repo)[0]}/pulls/{number}/merge", "-f", "merge_method=merge",
+                  "-f", f"sha={rev}", "--jq", ".sha")
     except Refused as error:
-        after = {"state": str(error)}
-    if after["state"] == "OPEN" and run.returncode:
-        raise Refused(f"GitHub refused: {run.stderr.strip()}")
-    if after["state"] != "MERGED":
-        print(f"perhaps merged, look at pull request #{number}: {after['state']} {run.stderr.strip()}", file=sys.stderr)
+        try:
+            state = pull(repo, number)["state"]
+        except Refused as silence:
+            state = str(silence)
+        if state == "OPEN":
+            raise
+        print(f"perhaps merged, look at pull request #{number}: {state}\n{error}", file=sys.stderr)
         return 3
-    made = after["mergeCommit"]["oid"]
-    print(f"merged pull request #{number} into {INTO}: {made[:12]}")
+    print(f"merged pull request #{number}: {made[:12]}")
     try:
-        develop(repo)
+        if made not in git(repo, "rev-list", f"{base}..{develop(repo)}").split():
+            raise Refused(f"it is not in {INTO}")
         if git(repo, "rev-parse", f"{made}^{{tree}}") != git(repo, "rev-parse", f"{merged}^{{tree}}"):
             verify(repo, made, config["verify"])
     except (Refused, subprocess.CalledProcessError) as error:
@@ -146,20 +153,19 @@ def merge(repo: str, number: int, dry_run: bool) -> int:
 
 
 def develop(repo: str) -> str:
-    git(repo, "fetch", "--quiet", "--prune", "origin")
+    git(repo, "fetch", "--quiet", "origin", f"+refs/heads/{INTO}:refs/remotes/origin/{INTO}")  # whatever is configured
     return commit(repo, f"refs/remotes/origin/{INTO}")
 
 
 def allowed(repo: str, number: int, base: str, config: dict) -> tuple[str, str]:
     """Conditions 2 to 5: the merge commit they were judged on, and what they rest on, to be printed."""
-    name, default = gh(repo, "repo", "view", origin(repo), "--json", "nameWithOwner,defaultBranchRef", "--jq",
-                       '"\\(.nameWithOwner) \\(.defaultBranchRef.name)"').split()
+    name, default = named(repo)
     request = pull(repo, number)
     branch, rev = request["headRefName"], request["headRefOid"]
     if request["state"] != "OPEN" or request["isDraft"]:
-        raise Refused(f"pull request #{number} is " + ("a draft" if request["isDraft"] else request["state"].lower()))
-    if request["isCrossRepository"] or request["baseRefName"] != INTO or default != INTO:
-        raise Refused(f"pull request #{number} has to go from a branch of {name} into {INTO}, its default branch")
+        raise Refused(f"pull request #{number} is " + ("a draft" if request["isDraft"] else f"{request['state'].lower()} already"))
+    if branch in PROTECTED or request["isCrossRepository"] or request["baseRefName"] != INTO or default != INTO:
+        raise Refused(f"pull request #{number} has to go from a feature branch of {name} into {INTO}, its default branch")
     here = commit(repo, f"refs/heads/{branch}")
     if here != rev:
         raise Refused(f"{branch} is {here[:12]} here and {rev[:12]} on GitHub: pull or push first")
