@@ -2,6 +2,33 @@
 
 Lessons about Cloudflare services, independent of the project's language. Workers deployment entries captured earlier stay in `docs/typescript.md` § Cloudflare Workers deployment and `docs/rust.md` § Distribution, updates & release engineering.
 
+## The token that deploys a Worker from CI
+
+**A Worker does not exist until its first deploy, so a token cannot be limited to it before that.** Start with a token that may create it, and narrow the token afterwards (gkms-tops, 2026-12-19, wrangler 4.176; the first push deployed and the narrowed token then deployed again):
+
+1. **Make the token,** from scratch, with two policies:
+
+   | Scope | Permission | Level |
+   |---|---|---|
+   | Entire Account | Workers | **Admin**: Editor cannot create a Worker |
+   | Specified Domains: only the custom domain's zone | Workers Routes | **Edit** (the roles page calls it Write) |
+
+2. **Set the repository secrets** `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
+3. **Push to the deploying branch.** The workflow creates the Worker, and with a `custom_domain` route also its address and DNS record. No deployment by hand is needed.
+4. **Narrow the token:** edit it, remove both policies, and add Specified Workers: only this Worker, Individual Workers, **Editor**. The secret stays the same.
+5. **Run the workflow once more.** Every later deploy relies on the narrowed token, so see it pass.
+
+Write a project's deployment guide in this order too. One that names the finished permissions first asks for a Worker that is not there yet.
+
+- **Where:** the account that holds the zone, Manage account → Settings → Access management → Account API tokens. An account-owned token outlives any member's leaving. A Super Administrator makes it, or a member with API Token Provisioning, and only with permissions they hold themselves.
+- **Editor alone deploys a Worker whose custom domain stays as it is.** Add Workers Routes again only for a deploy that changes or restores the domain. A token that still has it works too; it just holds more than it needs.
+- **Not the template "Edit Cloudflare Workers", nor the permission "Workers Scripts".** They are the older, account-wide kind and reach every Worker. Cloudflare's own GitHub Actions page still named that template on 2026-12-19, so go by the roles page.
+- **Bindings need no permission:** deploying a Worker bound to R2, D1 or KV takes only Editor. A workflow that itself reads or writes R2 through `wrangler r2 object … --remote` needs the account-wide **Workers R2 Storage: Edit**; the permission limited to one bucket works only on R2's S3-compatible API and is refused with `10000: Authentication error` (gakumas-supportcards, 2026-10-04).
+- **Expiry one year, no IP filter.** GitHub's runners have no fixed addresses. When the token runs out, the next deploy fails and the page stays as it was.
+- **A new `name` in `wrangler.toml` is a new Worker,** not a rename, so it is a first deployment again: widen the token before it, narrow it after, then delete the old Worker.
+
+Cloudflare changed these permissions on 2026-09-15 and its pages do not all agree yet, so read the current ones before naming a permission: [Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/) and [Account API tokens](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/).
+
 ## R2 object storage
 
 **The Cache-Control stored with an R2 object follows it beyond your own Worker.** The value given at upload (`wrangler r2 object put --cache-control …`) is stored with the object as HTTP metadata and returned with it on downloads that pass it through — observed on downloads through the Cloudflare dashboard, not only on requests that go through your own Worker. So "this object is private and never served, caching doesn't matter" is wrong: private images uploaded with `public, max-age=31536000, immutable` were later overwritten with corrected versions, and the browser kept serving the old copies from the dashboard, so a correct bucket looked stale. Comparing checksums of `wrangler r2 object get … --remote` against the local files proved the bucket was right (gakumas-supportcards, 2026-09-21).
