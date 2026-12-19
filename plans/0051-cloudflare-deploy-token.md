@@ -29,6 +29,15 @@ Existing projects need no change: a token that keeps Workers Routes works, and h
 - **Renaming.** From gkms-hif-final-stats, whose Worker was renamed on 2026-10-29. It moved a token by hand then; that the
   widened token does it in this order follows from the roles page and has not been tried.
 
+- **The template** "Edit Cloudflare Workers" holds Workers Scripts Write, KV Storage Write and Tail Read for the account, and
+  Workers Routes Write for the zone (Cloudflare's token template page, read 2026-12-19).
+
+## Review
+
+Codex round 1 (R23), the whole branch, SANDBOX HELD. Three points, all fixed: a deploy that changes the domain needs the wide
+token again, not only Workers Routes; the narrowed token cannot delete a renamed Worker's old one; and some statements
+had no source or date.
+
 ## Verification
 
 Links opened; the checks this repository runs on a pull request; a Codex review of the branch.

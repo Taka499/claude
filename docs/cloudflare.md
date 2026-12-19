@@ -21,13 +21,13 @@ Lessons about Cloudflare services, independent of the project's language. Worker
 Write a project's deployment guide in this order too. One that names the finished permissions first asks for a Worker that is not there yet.
 
 - **Where:** the account that holds the zone, Manage account → Settings → Access management → Account API tokens. An account-owned token outlives any member's leaving. A Super Administrator makes it, or a member with API Token Provisioning, and only with permissions they hold themselves.
-- **Editor alone deploys a Worker whose custom domain stays as it is.** Add Workers Routes again only for a deploy that changes or restores the domain. A token that still has it works too; it just holds more than it needs.
-- **Not the template "Edit Cloudflare Workers", nor the permission "Workers Scripts".** They are the older, account-wide kind and reach every Worker. Cloudflare's own GitHub Actions page still named that template on 2026-12-19, so go by the roles page.
+- **Editor alone deploys a Worker whose custom domain stays as it is.** For a deploy that changes or restores the domain, go back to the two policies of step 1 and narrow again after: that needs Workers Routes on the zone, and custom domains have no per-Worker role yet. A token that kept Workers Routes works too; it just holds more than it needs.
+- **Not the permission "Workers Scripts",** which the roles page lists as legacy and account-wide, **nor the template "Edit Cloudflare Workers",** which is built on it. Cloudflare's GitHub Actions page still named that template on 2026-12-19, so go by the roles page.
 - **Bindings need no permission:** deploying a Worker bound to R2, D1 or KV takes only Editor. A workflow that itself reads or writes R2 through `wrangler r2 object … --remote` needs the account-wide **Workers R2 Storage: Edit**; the permission limited to one bucket works only on R2's S3-compatible API and is refused with `10000: Authentication error` (gakumas-supportcards, 2026-10-04).
-- **Expiry one year, no IP filter.** GitHub's runners have no fixed addresses. When the token runs out, the next deploy fails and the page stays as it was.
-- **A new `name` in `wrangler.toml` is a new Worker,** not a rename, so it is a first deployment again: widen the token before it, narrow it after, then delete the old Worker.
+- **Expiry one year, no IP filter** (gakumas-supportcards' choice, 2026-09-22): GitHub's runners have no fixed addresses.
+- **A new `name` in `wrangler.toml` is a new Worker,** not a rename: the next deploy creates it beside the old one (gkms-hif-final-stats, 2026-10-29). So it is a first deployment again. Widen the token before it and narrow it after, as above (not tried for a rename), and have someone with Admin delete the old Worker in the dashboard, which the narrowed token cannot do.
 
-Cloudflare changed these permissions on 2026-09-15 and its pages do not all agree yet, so read the current ones before naming a permission: [Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/) and [Account API tokens](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/).
+Cloudflare introduced the per-Worker roles on [2026-09-15](https://developers.cloudflare.com/changelog/post/2026-09-15-granular-worker-permissions/), and not all its pages agree yet. Read the current ones before naming a permission: [Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/) and [Account API tokens](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/).
 
 ## R2 object storage
 
