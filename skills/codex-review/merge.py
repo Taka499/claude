@@ -51,7 +51,7 @@ PULL = "state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,closi
 
 
 def gh(repo: str, *args: str) -> str:
-    run = subprocess.run(["gh", *args], cwd=repo, capture_output=True, text=True)
+    run = subprocess.run(["gh", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8")
     if run.returncode:
         raise Refused(f"gh {' '.join(args)}: {run.stderr.strip()}")
     return run.stdout.strip()
@@ -192,7 +192,7 @@ def allowed(repo: str, number: int, base: str, config: dict) -> tuple[str, str]:
     if waits:
         raise Refused(f"#{issue} waits for " + "; ".join(waits))
     check = subprocess.run([sys.executable, "-I", os.path.realpath(verdict.__file__), "--repo", repo, "check", "--base",
-                            base, "--rev", rev], capture_output=True, text=True)
+                            base, "--rev", rev], capture_output=True, text=True, encoding="utf-8")
     if check.returncode:
         raise Refused(f"the review is not finished: {(check.stderr or check.stdout).strip()}")
     return merged, check.stdout.strip()
@@ -204,7 +204,7 @@ def verify(repo: str, merged: str, command: list[str]) -> None:
         tried = os.path.join(os.path.realpath(folder), "merged")
         git(repo, "worktree", "add", "--quiet", "--detach", tried, merged)
         try:
-            run = subprocess.run(command, cwd=tried, capture_output=True, text=True, errors="replace")
+            run = subprocess.run(command, cwd=tried, capture_output=True, text=True, encoding="utf-8", errors="replace")
             if run.returncode:
                 raise Refused(f"verify failed on the merged result (exit {run.returncode}):\n"
                               + (run.stdout + run.stderr).strip()[-3000:])
@@ -217,4 +217,5 @@ def verify(repo: str, merged: str, command: list[str]) -> None:
 
 
 if __name__ == "__main__":
+    verdict.utf8_stdio()
     sys.exit(main())
