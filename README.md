@@ -39,6 +39,22 @@ Both scripts are idempotent and back up anything pre-existing before linking. No
 
 `skills/` is the exception, and deliberately: `~/.claude/skills` stays a **real directory** into which this repo links one skill at a time, because it is a shared namespace other tools install into — see [`docs/adr/0003-skills-are-linked-per-skill.md`](docs/adr/0003-skills-are-linked-per-skill.md). Two things follow. Adding or renaming a skill takes a `./setup.sh` re-run before it is live, unlike editing an existing one, which is live immediately. And a skill removed from the repo, or absent on the branch you just checked out, leaves a dangling link that the next run prunes — pruning only ever touches links pointing into this repo, never a real directory another tool put there.
 
+### A native Windows machine
+
+Claude Code runs its Bash commands and hooks in Git Bash there. Set up and measured on 2026-12-20 (Windows 11, `plans/0052-native-windows.md`):
+
+- **Links:** without PowerShell 7, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./setup.ps1`.
+- **`python3`:** the skills call it, and Windows may have only the Microsoft Store stub, which exits 49. Put a script named `python3` in a folder that comes before `WindowsApps` on `PATH`, such as `~/.local/bin`:
+
+      #!/bin/sh
+      exec /c/path/to/python.exe "$@"
+
+- **git 2.56 or later,** then `sh git-hooks/install-global.sh`. 2.49 ignores config-defined hooks.
+- **A recent `gh`,** with the `project` scope (`gh auth refresh -h github.com -s project`, in a terminal of its own). 2.83.2 cannot read `blockedBy`, which the `task-board` helper needs; 2.108.0 can.
+- **No `scratch/`.** Git Bash does not store folder modes, so `scratch-rm` finds the session's root not private and refuses. Leave out its hook and rules.
+- **`~/.claude/settings.json` is not portable.** Leave out the `sandbox` block, the `scratch/` entries and `Bash(/usr/bin/git *)`, call `jq` by name in the `PermissionRequest` hook, and correct the paths in `autoMode`.
+- **Tests:** some of the suites assume macOS or Linux (a `bash` that is not WSL's, symlinks without Developer Mode, a fake `gh` without `.exe`) and fail there.
+
 ### Git in this clone needs the sandbox turned off
 
 **None of this section applies while the sandbox is off**, as it has been since 2026-10-30 (§ The one file this repo does not deploy, first bullet). It records what turning it back on brings back.
@@ -185,7 +201,7 @@ Note the accident of good fortune in ADR 0003, and its limit. Because `~/.claude
 - **`permissions.ask` no longer carries `Bash(dangerouslyDisableSandbox:true)`.** It was removed on 2026-10-30 with the sandbox (plan 0034): with no sandbox, nothing is retried outside one. Put it back together with `sandbox.enabled`. A command the sandbox blocks can be retried outside it, and without the rule the auto-mode classifier judges that retry, not you. `sandbox.allowUnsandboxedCommands: false` closes the hatch entirely, at the cost of breaking anything genuinely un-sandboxable until it is listed in `excludedCommands`.
 - **Running Codex inside the sandbox takes two entries, and forbids a third.** `sandbox.network.allowedDomains` needs `chatgpt.com` and `auth.openai.com` (a ChatGPT-plan login; `api.openai.com` under API-key auth), and `sandbox.filesystem.allowWrite` needs `~/.codex` — without which Codex dies at startup on `could not create PATH aliases` / `failed to initialize in-process app-server client`, a filesystem failure that looks nothing like a blocked host. Do **not** put `~/.codex/auth.json` in `credentials.files`: that rule protects a credential *from* sandboxed commands, and Codex is one, so it leaves Codex unable to authenticate. Codex's own sandbox must also be off (`--sandbox danger-full-access`) — Seatbelt does not nest, so its `read-only` mode fails every command it runs with `sandbox-exec: sandbox_apply: Operation not permitted`. Buying this costs egress width and buys `denyRead` binding the process most likely to wander the filesystem — see [`plans/0008-codex-read-boundary.md`](plans/0008-codex-read-boundary.md).
 - **Test host reachability with a proxy-aware client.** The sandbox routes permitted traffic through a local filtering proxy given in `HTTP_PROXY`/`HTTPS_PROXY`; Node's built-in `fetch` ignores those and reports `ENOTFOUND` for allowed hosts as readily as blocked ones. `curl` honours them — measured, `node` said `ENOTFOUND` for `api.github.com` while `curl` got `200` from it. A negative result from a proxy-blind tool is not evidence, and it reads as conclusive because it is specific.
-- **The sandbox does not run on native Windows** (macOS, Linux and WSL2 only). On such a machine the layer above simply is not there, and the pattern denies become the only shell-side control — so re-add `cat`/`head`/`tail` there rather than assuming this file is portable.
+- **The sandbox does not run on native Windows** (macOS, Linux and WSL2 only). On such a machine the layer above simply is not there, and the pattern denies become the only shell-side control — and they miss a script that opens a file itself. The `Read(…)` denies do cover `cat`, `head`, `tail` and `sed` (first bullet of this section), so those may stay in `allow` there.
 - JSON admits no comments, so any non-obvious entry needs its reason recorded here rather than in the file. When testing whether a read rule works, use a **decoy** file with harmless contents: verifying against a real key means that if the rule is *not* enforcing, the test prints key material into the transcript — the exact outcome being tested for.
 
 ## Changing the harness
