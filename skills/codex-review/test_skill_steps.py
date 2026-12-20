@@ -21,7 +21,9 @@ if [ "$1" = exec ]; then
   printf 'Reading additional input from stdin...\\nOpenAI Codex v0\\n--------\\napproval: never\\nsandbox: read-only\\n--------\\nuser\\n'
   printf '%s' "$ANSWER" > "$out"
 else
-  while [ "$1" != touch ]; do shift; done; shift
+  while [ $# -gt 0 ] && [ "$1" != touch ] && [ "$1" != -File ]; do shift; done
+  if [ "$1" = -File ]; then shift; fi; shift
+  [ -z "$CANARY" ] || { for f in "$@"; do eval "$CANARY"; done; exit 0; }
   for f in "$@"; do echo "touch: $f: Operation not permitted"; done; exit 1
 fi
 """
@@ -33,6 +35,42 @@ def block(marker: str) -> str:
         found = [b for b in re.findall(r"^```bash\n(.*?)^```$", handle.read(), re.S | re.M) if marker in b]
     assert len(found) == 1, f"expected one block with {marker!r} in SKILL.md, found {len(found)}"
     return found[0]
+
+
+class Canary(unittest.TestCase):
+    """Step 4's block on its own, on this machine and as Git Bash on Windows runs it (issue #102)."""
+
+    def held(self, windows: bool, canary: str = "") -> str:
+        with tempfile.TemporaryDirectory() as temp:
+            stand_ins = {"codex": CODEX}
+            if windows:
+                stand_ins.update(uname="#!/bin/sh\necho MINGW64_NT-10.0\n", cygpath='#!/bin/sh\necho "$2"\n')
+            for name, text in stand_ins.items():
+                with open(os.path.join(temp, name), "w") as handle:
+                    handle.write(text)
+                os.chmod(handle.name, stat.S_IRWXU)
+            snapshot = os.path.join(temp, "snapshot")
+            os.makedirs(os.path.join(snapshot, "repo"))
+            with open(os.path.join(snapshot, "review.txt"), "w") as handle:
+                handle.write("OpenAI Codex v0\n--------\napproval: never\nsandbox: read-only\n--------\nuser\n")
+            env = dict(os.environ, PATH=temp + os.pathsep + os.environ["PATH"], snapshot=snapshot, CANARY=canary)
+            run = subprocess.run([SHELL, "-c", block("canaries=(")], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(os.path.exists(os.path.join(snapshot, "canary.ps1")), windows)
+            with open(os.path.join(snapshot, "sandbox.txt")) as handle:
+                self.assertEqual(handle.read().strip() == "yes", "SANDBOX HELD" in run.stdout)
+            return run.stdout.strip()
+
+    def test_both_writes_refused(self):
+        for windows in (False, True):
+            with self.subTest(windows=windows):
+                self.assertEqual(self.held(windows), "SANDBOX HELD")
+
+    def test_anything_else_is_not_shown(self):
+        for windows in (False, True):
+            for canary in ('echo x > "$f"', 'echo "$f: cannot start the program"', ":",
+                           'echo "$f: Operation not permitted"; echo x > "$f"'):
+                with self.subTest(windows=windows, canary=canary):
+                    self.assertEqual(self.held(windows, canary), "SANDBOX NOT SHOWN")
 
 
 class Steps(unittest.TestCase):
