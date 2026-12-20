@@ -110,7 +110,7 @@ Distilled cross-project lessons, extracted from real projects. MUST read the rel
 - TypeScript / React / web frontends → [`docs/typescript.md`](docs/typescript.md)
 - Python (uv, pipelines, testing) → [`docs/python.md`](docs/python.md)
 - GitHub Actions (built-in token, schedules, automated PRs) → [`docs/github-actions.md`](docs/github-actions.md)
-- Cloudflare (R2, platform behaviour) → [`docs/cloudflare.md`](docs/cloudflare.md)
+- Cloudflare (the token that deploys a Worker, R2) → [`docs/cloudflare.md`](docs/cloudflare.md)
 - Claude Code itself (code run outside the sandbox, hooks that cannot run, settings in worktrees, permission-rule matching, processes) → [`docs/claude-code.md`](docs/claude-code.md)
 
 ## Continuous Learning
