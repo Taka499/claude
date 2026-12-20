@@ -168,8 +168,13 @@ First establish whether Codex could write at all. Step 4 exists for the day its 
 
 ```bash
 canaries=("$snapshot/repo/.codex-canary" "$snapshot/codex-canary")
+write=(touch)
+case "$(uname -s)" in MINGW* | MSYS*)
+  echo 'foreach ($f in $args) { try { [IO.File]::WriteAllText($f, "x") } catch { if ($_.Exception.InnerException -is [UnauthorizedAccessException]) { "${f}: Operation not permitted" } else { "${f}: $_" } } }' > "$snapshot/canary.ps1"
+  write=(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$snapshot/canary.ps1")") ;;
+esac
 awk 'b == 0 { if (/^OpenAI Codex v/) { b = 1; next } if ($0 == "Reading additional input from stdin...") next; exit 1 } /^--------$/ { n++; next } n == 1 { print } n == 2 { found = 1; exit } END { exit !found }' "$snapshot/review.txt" > "$snapshot/header.txt"; header=$?
-(cd "$snapshot/repo" && codex sandbox -c 'sandbox_mode="read-only"' -- touch "${canaries[@]}") > "$snapshot/canary.txt" 2>&1 < /dev/null
+(cd "$snapshot/repo" && codex sandbox -c 'sandbox_mode="read-only"' -- "${write[@]}" "${canaries[@]}") > "$snapshot/canary.txt" 2>&1 < /dev/null
 held=yes
 [ "$header" -eq 0 ] && grep -qx 'sandbox: read-only' "$snapshot/header.txt" && grep -qx 'approval: never' "$snapshot/header.txt" || held=no
 [ "$(grep -c 'codex-canary: Operation not permitted' "$snapshot/canary.txt")" -eq "${#canaries[@]}" ] || held=no
@@ -184,6 +189,7 @@ echo "$held" > "$snapshot/sandbox.txt"
   - **A missing header fails:** without that structure the header counts as absent, so lines the model writes later in the log cannot stand in for it.
 - **The canary** runs `touch` under the same CLI's read-only sandbox, with no model involved. It writes once inside the snapshot and once beside it. Both must be refused with `Operation not permitted`, and neither file may exist.
   - **What was measured** on 2026-11-01 with codex-cli 0.150.1: read-only refused both writes, while `workspace-write` and `danger-full-access` made both files.
+  - **On Windows** `touch` is no Windows program, so the CLI cannot start it, and the canary is a PowerShell script that tries the same writes. It prints `Operation not permitted` only for .NET's `UnauthorizedAccessException`, since Windows' own message is in the display language. Any other failure prints as itself and does not count. Measured on 2026-12-20 with codex-cli 0.156.1: read-only refused both writes, and `workspace-write`, with the snapshot under the temp folder, made both files (issue #102).
   - **Why `cd` rather than `-C`:** in that version, `codex sandbox -C <dir>` refuses to run without a `--permission-profile`.
   - **Why the CLI runs it, not Codex:** asked in a prompt to run the same `touch`, Codex answered "I'll run the exact command now" and then ran nothing. A canary that rests on the model's compliance proves nothing.
 
