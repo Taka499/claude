@@ -40,7 +40,7 @@ def locate(cwd: Path, paths=None):
     """(the page, the .git/task-board folder, the main checkout's root) for the project at `cwd`; None when it
     names no page or git cannot name its main checkout."""
     try:
-        config = board.parse_config(board.find_config(cwd).read_text())
+        config = board.parse_config(board.find_config(cwd).read_text(encoding="utf-8"))
     except (board.BoardError, OSError):
         return None
     if not config.page:
@@ -58,12 +58,12 @@ def locate(cwd: Path, paths=None):
 def restore(page: Path, copy: Path) -> bool:
     """Put the drawn copy back over a page changed by hand. True when it did."""
     try:
-        drawn = copy.read_text()
+        drawn = copy.read_text(encoding="utf-8")
         copied_at = copy.stat().st_mtime_ns
     except OSError:
         return False  # never drawn: nothing to restore from
     try:
-        if page.read_text() == drawn or page.stat().st_mtime_ns < copied_at:
+        if page.read_text(encoding="utf-8") == drawn or page.stat().st_mtime_ns < copied_at:
             return False
     except OSError:
         pass  # the page was removed: draw it back
@@ -74,7 +74,7 @@ def restore(page: Path, copy: Path) -> bool:
 def last_typed(transcript: str):
     """The time of the user's last typed message in a transcript, or None."""
     try:
-        with open(transcript, errors="replace") as lines:
+        with open(transcript, encoding="utf-8", errors="replace") as lines:
             records = [json.loads(line) for line in lines if line.strip().startswith("{")]
     except (OSError, ValueError):
         return None
@@ -102,7 +102,7 @@ def main(argv: list, stdin: str, cwd: Path | None = None, now: datetime | None =
             return 0
         if restore(page, state / "page.md"):
             try:
-                with open(state / "restores.log", "a") as log:
+                with open(state / "restores.log", "a", encoding="utf-8") as log:
                     log.write(f"{now.isoformat()}\t{event or 'restore'}\t{page}\n")
             except OSError:
                 pass
@@ -119,7 +119,7 @@ def main(argv: list, stdin: str, cwd: Path | None = None, now: datetime | None =
             except OSError:
                 pass
         try:
-            run([sys.executable, "-I", str(BOARD), "page"], cwd=root, capture_output=True, text=True,
+            run([sys.executable, "-I", str(BOARD), "page"], cwd=root, capture_output=True, text=True, encoding="utf-8",
                 timeout=REDRAW_TIMEOUT)
         except (OSError, subprocess.SubprocessError):
             pass
@@ -128,6 +128,7 @@ def main(argv: list, stdin: str, cwd: Path | None = None, now: datetime | None =
 
 if __name__ == "__main__":
     try:
+        board.utf8_stdio()
         sys.exit(main(sys.argv[1:], sys.stdin.read()))
     except Exception:  # noqa: BLE001  (a hook that fails must not stop the session)
         sys.exit(0)

@@ -352,11 +352,12 @@ class Setup:
     def write_config(self, path: Path, config: Config) -> None:
         text = config_text(config.owner, config.project, config.repo)
         if path.exists():
-            if path.read_text() != text:
-                raise BoardError(f"{path} already holds {path.read_text().strip()}, not {text.strip()};"
+            held = path.read_text(encoding="utf-8")
+            if held != text:
+                raise BoardError(f"{path} already holds {held.strip()}, not {text.strip()};"
                                  f" not overwriting it")
             return
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         self.say(f"wrote {path}")
 
 
@@ -397,4 +398,5 @@ def main(argv: list, gh: Gh | None = None, check=None) -> int:
 
 
 if __name__ == "__main__":
+    board.utf8_stdio()
     sys.exit(main(sys.argv[1:]))

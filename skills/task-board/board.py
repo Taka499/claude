@@ -673,15 +673,22 @@ def parse_option(text: str) -> dict:
 def last_seen(state: Path | None, now: datetime) -> datetime:
     """When the user last looked: the stamp the coordinator's Stop hook writes, or a day ago without one."""
     try:
-        return jobs.utc((state / "seen").read_text().strip())
+        return jobs.utc((state / "seen").read_text(encoding="utf-8").strip())
     except (OSError, ValueError, TypeError, AttributeError):
         return now - timedelta(days=1)
+
+
+def utf8_stdio() -> None:
+    """Read and print UTF-8 whatever the machine's default is: on Windows it is the ANSI code page, and `-I` ignores
+    PYTHONUTF8. Every script run as a program calls it first."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
 
 
 def write_atomically(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    with os.fdopen(handle, "w") as out:
+    with os.fdopen(handle, "w", encoding="utf-8") as out:
         out.write(text)
     os.replace(temporary, path)
 
@@ -711,7 +718,7 @@ def main_checkout_config(config: Config, root) -> Config:
     if root is None:
         return replace(config, page=None, page_blocks=())
     try:
-        own = parse_config((root / CONFIG_FILE).read_text())
+        own = parse_config((root / CONFIG_FILE).read_text(encoding="utf-8"))
     except (OSError, BoardError):
         return replace(config, page=None, page_blocks=())
     return replace(config, page=own.page, page_blocks=own.page_blocks, id_pattern=own.id_pattern)
@@ -722,7 +729,7 @@ def checkout_paths(cwd: Path):
     cannot say, such as in a bare repository."""
     try:
         common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
-                                capture_output=True, text=True, timeout=10)
+                                capture_output=True, text=True, encoding="utf-8", timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None, None
     folder = Path(common.stdout.strip()) if common.returncode == 0 else None
@@ -743,7 +750,7 @@ def transcript_records(environ: dict, home: Path) -> list:
     if len(found) != 1:
         raise Refused(f"found {len(found)} transcripts for this session under {config / 'projects'}, not one")
     records = []
-    with open(found[0], errors="replace") as transcript:
+    with open(found[0], encoding="utf-8", errors="replace") as transcript:
         for line in transcript:
             try:
                 records.append(json.loads(line))
@@ -760,7 +767,8 @@ class Gh:
 
     def run(self, *args: str, input: str | None = None) -> str:
         try:
-            result = subprocess.run([self.executable, *args], capture_output=True, text=True, input=input)
+            result = subprocess.run([self.executable, *args], capture_output=True, text=True,
+                                    encoding="utf-8", input=input)
         except OSError as error:
             raise GhError(f"could not run {self.executable}: {error}") from None
         if result.returncode != 0:
@@ -1332,7 +1340,8 @@ def run_blocks(root: Path, command: tuple) -> list:
     """The page lines a project's page_blocks command prints, run from the main checkout's root; a line saying it
     failed, if it does."""
     try:
-        result = subprocess.run(list(command), cwd=root, capture_output=True, text=True, timeout=BLOCKS_TIMEOUT)
+        result = subprocess.run(list(command), cwd=root, capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=BLOCKS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as error:
         return [f"_The project's page blocks could not run: {error}_"]
     if result.returncode != 0:
@@ -1367,7 +1376,7 @@ def redraw(board: Board, root, state, now: datetime) -> None:
 def mark_page_stale(board: Board, root: Path, state: Path, now: datetime) -> None:
     """Keep the last page drawn, its first line saying since when it is out of date."""
     try:
-        write_page(root, state, board.config.page, jobs.mark_stale((state / "page.md").read_text(), now,
+        write_page(root, state, board.config.page, jobs.mark_stale((state / "page.md").read_text(encoding="utf-8"), now,
                                                                    "the board could not be read"))
     except OSError:
         pass
@@ -1376,7 +1385,7 @@ def mark_page_stale(board: Board, root: Path, state: Path, now: datetime) -> Non
 def restore_warnings(state, now: datetime) -> list:
     """Lines for `check`: how often the page hooks restored a hand-edited page in the last week."""
     try:
-        lines = (state / "restores.log").read_text().splitlines()
+        lines = (state / "restores.log").read_text(encoding="utf-8").splitlines()
     except (OSError, TypeError):
         return []
     week = [line for line in lines if line.split("\t")[0] >= (now - timedelta(days=7)).isoformat()]
@@ -1404,7 +1413,7 @@ def main(argv: list, gh: Gh | None = None, cwd: Path | None = None, environ: dic
     try:
         args = parse_args(argv)
         here = cwd or Path.cwd()
-        board = Board(parse_config(find_config(here).read_text()), gh or Gh())
+        board = Board(parse_config(find_config(here).read_text(encoding="utf-8")), gh or Gh())
         now = now or datetime.now(timezone.utc)
         root, state = paths if paths is not None else \
             (checkout_paths(here) if board.config.page else (None, None))
@@ -1496,4 +1505,5 @@ def main(argv: list, gh: Gh | None = None, cwd: Path | None = None, environ: dic
 
 
 if __name__ == "__main__":
+    utf8_stdio()
     sys.exit(main(sys.argv[1:]))

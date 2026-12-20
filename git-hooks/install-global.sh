@@ -17,9 +17,13 @@ set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
 source_hook="$here/reference-transaction"
-target="${XDG_CONFIG_HOME:-$HOME/.config}/git/protect-branches"
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+# Git Bash rewrites /c/Users/... to C:/Users/... in what it passes to git, a Windows program, so git stores that
+# form. Use it from the start, or the check below compares two spellings of one path.
+case "$(uname -s)" in MINGW* | MSYS*) config_home=$(cygpath -m "$config_home") ;; esac
+target="$config_home/git/protect-branches"
 source_push="$here/pre-push"
-target_push="${XDG_CONFIG_HOME:-$HOME/.config}/git/protect-push"
+target_push="$config_home/git/protect-push"
 install_hook() {  # source, target, hook name, git event
     mkdir -p "$(dirname "$2")"
     cp "$1" "$2.tmp"

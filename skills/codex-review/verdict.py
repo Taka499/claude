@@ -216,6 +216,13 @@ class Refused(Exception):
     pass
 
 
+def utf8_stdio() -> None:
+    """Read and print UTF-8 whatever the machine's default is: on Windows it is the ANSI code page, and `-I` ignores
+    PYTHONUTF8."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
+
+
 def read(path: str) -> str | None:
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
@@ -225,12 +232,13 @@ def read(path: str) -> str | None:
 
 
 def git(repo: str, *args: str) -> str:
-    return subprocess.run([*GIT, "-C", repo, *args], capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run([*GIT, "-C", repo, *args], capture_output=True, text=True, encoding="utf-8",
+                          check=True).stdout.strip()
 
 
 def answers(repo: str, *args: str, env: dict | None = None) -> tuple[bool, str]:
     """A git command whose exit status 0 or 1 is its answer; any other (a bad name, a broken repository) stops us."""
-    result = subprocess.run([*GIT, "-C", repo, *args], capture_output=True, text=True, env=env)
+    result = subprocess.run([*GIT, "-C", repo, *args], capture_output=True, text=True, encoding="utf-8", env=env)
     if result.returncode not in (0, 1):
         raise Refused(f"git {' '.join(args)}: {result.stderr.strip()}")
     return result.returncode == 0, result.stdout.strip()
@@ -510,7 +518,8 @@ def in_full(db: sqlite3.Connection, item: dict) -> str:
 
 
 def board(repo: str, step: str, number: int, *more: str) -> str:
-    run = subprocess.run([sys.executable, "-I", BOARD, step, str(number), *more], cwd=repo, capture_output=True, text=True)
+    run = subprocess.run([sys.executable, "-I", BOARD, step, str(number), *more], cwd=repo, capture_output=True, text=True,
+                         encoding="utf-8")
     if run.returncode:
         raise Refused(f"the task board, {step} #{number}: {(run.stderr or run.stdout).strip()}")
     return run.stdout
@@ -529,7 +538,8 @@ def answer(repo: str, job: int) -> str:
 
 
 def is_issue(repo: str, number: int) -> None:
-    run = subprocess.run(["gh", "issue", "view", str(number), "--json", "number"], cwd=repo, capture_output=True, text=True)
+    run = subprocess.run(["gh", "issue", "view", str(number), "--json", "number"], cwd=repo, capture_output=True, text=True,
+                         encoding="utf-8")
     if run.returncode:
         raise Refused(f"issue #{number}: {run.stderr.strip()}")
 
@@ -642,7 +652,8 @@ def cmd_begin(args: argparse.Namespace) -> int:
                 start, scope = follows["head"], FOLLOWING.format(**dict(follows, head=follows["head"][:12]))
         # Codex is to run this in the clone, under the same settings: one that breaks it stops the round here.
         diff = subprocess.run([*GIT, "-C", clone, *DIFF.split()[1:], "--raw", "--patch", start, head, "--",
-                               *args.only], capture_output=True, text=True, errors="replace", check=True).stdout
+                               *args.only], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              check=True).stdout
         if re.search(r"^:(160000|[0-9]+ 160000) ", diff, re.M):
             raise Refused("the branch changes a submodule, and the snapshot does not hold a submodule's commits: a"
                           " person has to review this merge")
@@ -912,4 +923,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    utf8_stdio()
     sys.exit(main())
