@@ -53,6 +53,10 @@ This is the user-level `~/.claude/CLAUDE.md`, applied to every project on this m
 ## UI Design
 
 - **UI copy:** SHOULD NOT add text the layout already says: subtitles restating a heading, a description under every field, captions announcing what a section shows. Let grouping, order and headings do the explaining. Keep what the layout cannot carry: units, empty and error states, a warning that prevents a misread, and the labels and accessible names assistive technology needs. Applies to app UI, not to pages written to explain (`explainer`).
+  - NEVER put on the page the user's request in other words, the reason for a design, or how it works inside. A label is a word or two, an error one short line (gkms-tops, 2026-12-19: such texts were sent back).
+- **A reference app:** when the user names an app to follow, port from it, as far as its licence allows and with its notice kept: components, behaviour, wording, colours. Look there for a control before designing one of your own, and say in your reply which parts are your own, since those are the ones to look at. If its data and pictures could also come from somewhere else, that is the user's choice: compare the sources before asking, and give what you checked (gkms-tops, 2026-12-19: the parts designed instead of ported, and data taken from another source, were all replaced).
+- **A value that something changed:** SHOULD keep the original and put each change behind it, signed and in the colour of its cause, as in `15(+5)(+4)`, rather than show only a highlighted result. The reader then sees how much came from where. What was taken away is struck through, not silently missing.
+- **Before calling UI work done,** look at it in a browser: light and dark if it has both, desktop width and 320 px, and with the longest, the shortest and no text in each field a user fills. Tests in a simulated DOM have no layout and miss all of these.
 
 ## ExecPlans and ADRs (project layer)
 
