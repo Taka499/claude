@@ -16,7 +16,7 @@ Nothing is created until all four are settled with the user, one question at a t
 3. **GitHub owner and visibility.** Every repository gets a GitHub remote (global `CLAUDE.md` § Git Operations). Ask where it lives, the user's account `Taka499` or the `tia-tools` organization, and whether it is public or private. Say what private costs on the free plans: GitHub enforces branch protection on public repositories only, so a private one is guarded by the local hook alone.
 4. **Create it now.** A separate yes/no naming the full path and the actions: "create `<parent>/<name>` from project-template and initialise git in it now?" This is the request the global rule "MUST only make changes that were explicitly requested" is satisfied by, and it is the explicit permission for the `git init` in step 3; the first three questions only describe what would be created. The GitHub repository is not created yet: that waits for step 6. If the user says no, stop; a design note in the conversation or in a file they name is the fallback.
 
-Refuse if the target path exists; never merge into an existing directory. This skill creates repositories; it does not retrofit the scaffold into one that already exists. For that case, extract the template as in step 2 into a directory under `$TMPDIR` and copy in only the files the repository lacks, never overwriting, with none of the confirmations or the `git init` here.
+Refuse if the target path exists; never merge into an existing directory. This skill creates repositories; it does not retrofit the scaffold into one that already exists. For that case, extract the template as in step 2 into a directory under `$TMPDIR` and copy in only the files the repository lacks, never overwriting and leaving out `.agent-merge.json` and `tools/verify.sh` (an existing project opts in through a merge the user approves), with none of the confirmations or the `git init` here.
 
 ## Steps
 
@@ -28,7 +28,7 @@ Refuse if the target path exists; never merge into an existing directory. This s
        git -C <template> archive <revision> -o "$archive/template.tar" || exit 1
        tar -xf "$archive/template.tar" -C <target> || exit 1
 
-   `mkdir` without `-p`, so an existing path fails instead of being merged into; each line stops the command at its own failure, since without that a failed `mkdir` goes on to extract into the existing directory and the command still exits 0. Archive to a file rather than a pipe, so a failed `git archive` is an error you see instead of `tar` succeeding on empty input and leaving a hollow target for step 3 to initialise; then list `<target>` and confirm the expected files are there. The file goes in a folder `mktemp -d` makes for this run, never at a fixed name in `$TMPDIR`: every session on the machine shares that folder, so two scaffolds at once could each extract the other's archive. Run the four lines as one command, because a shell variable does not outlive the command that set it. The archive writes the revision's export contents, preserving paths, including placeholders such as `docs/plans/.gitkeep`; that is every tracked file unless the template ever adds a `.gitattributes` with `export-ignore`, which it does not have today. Do not copy files from the checkout, and do not hardcode the file list: a copy reads whatever is in the working tree, dirty edits included, and a fixed list silently ships a stale scaffold when the template grows. Record the revision (`git -C <template> rev-parse <revision>`) for the commit message. Today the tree is `CLAUDE.md`, `docs/PLANS.md`, `docs/adr/README.md`, `docs/plans/.gitkeep`.
+   `mkdir` without `-p`, so an existing path fails instead of being merged into; each line stops the command at its own failure, since without that a failed `mkdir` goes on to extract into the existing directory and the command still exits 0. Archive to a file rather than a pipe, so a failed `git archive` is an error you see instead of `tar` succeeding on empty input and leaving a hollow target for step 3 to initialise; then list `<target>` and confirm the expected files are there. The file goes in a folder `mktemp -d` makes for this run, never at a fixed name in `$TMPDIR`: every session on the machine shares that folder, so two scaffolds at once could each extract the other's archive. Run the four lines as one command, because a shell variable does not outlive the command that set it. The archive writes the revision's export contents, preserving paths, including placeholders such as `docs/plans/.gitkeep`; that is every tracked file unless the template ever adds a `.gitattributes` with `export-ignore`, which it does not have today. Do not copy files from the checkout, and do not hardcode the file list: a copy reads whatever is in the working tree, dirty edits included, and a fixed list silently ships a stale scaffold when the template grows. Record the revision (`git -C <template> rev-parse <revision>`) for the commit message. Today the tree is `CLAUDE.md`, `docs/PLANS.md`, `docs/adr/README.md`, `docs/plans/.gitkeep`, `.agent-merge.json` and `tools/verify.sh`. The last two opt the project in to merging into `develop` without asking (global `CLAUDE.md` § Git Operations). The script fails until someone writes the project's checks into it, so `merge.py` merges nothing before that.
 3. **Initialise git on `main`, outside the sandbox.** Run
 
        git -C <target> init -b main
@@ -40,7 +40,7 @@ Refuse if the target path exists; never merge into an existing directory. This s
 5. **Write the session's captures**, if any, into their homes: ADRs under `docs/adr/` per `docs/adr/README.md`, the ExecPlan draft under `docs/plans/` per `docs/PLANS.md`. This step belongs to whichever skill invoked this one (`grill-me`, usually); do it here only when running standalone with captures in hand.
 6. **Create the GitHub repository and its task board, on the user's go.** Every new project keeps its tasks on a GitHub board (the `Taka499/claude` repo's `plans/0033-task-board-default.md`, D2), so the board comes with the repository.
    - **Ask once, naming everything:** "create `<owner>/<name>` (<public or private>) on GitHub, add it as `origin`, and set up its task board?"
-   - **Then run each command on its own.** Where Claude Code's sandbox is on, run them outside it: a repository that does not exist yet is in no project token's scope, so `gh` needs the user's login from the keychain (global `CLAUDE.md` § Git Operations).
+   - **Then run each command on its own.** Where Claude Code's sandbox is on, run them outside it: a repository that does not exist yet is in no project token's scope, so `gh` needs the user's login from the keychain (`~/.claude/docs/claude-code.md` § `gh` and git under the sandbox).
 
          gh repo create <owner>/<name> --<public|private> --source <target> --remote origin
          python3 -I ~/.claude/skills/task-board/setup_board.py <owner>/<name> --checkout <target>
@@ -49,24 +49,25 @@ Refuse if the target path exists; never merge into an existing directory. This s
      - without `--push`, `gh repo create` accepts a repository with no commits yet (gh 2.103.3), and the board links to the empty repository;
      - the setup needs the login's `project` scope (the `task-board` skill, § Running the helper);
      - it writes `<target>/.task-board.json`.
-   - **Then add the Tasks section to `<target>/CLAUDE.md`,** as the `task-board` skill's § Setting up a project's board words it. It names the board and how the project merges: through PRs into `develop` by default, since the user prefers PR merges (plan 0030 D21), or by local merges if the user says so.
+   - **Then add the Tasks section to `<target>/CLAUDE.md`,** as the `task-board` skill's § Setting up a project's board words it. It names the board and how the project merges: "through PRs into `develop`, closing issues with `Closes #N`; `merge.py` merges those that need no go from the user." While `tools/verify.sh` has no checks, that is none.
+     - **If the user wants to approve every merge,** or a push of `develop` will deploy or publish something, delete `.agent-merge.json` and leave out what follows the semicolon.
    - **If the user declines:**
-     - **only the board:** the project keeps its tasks in `docs/BACKLOG.md`;
+     - **only the board:** the Tasks section says "Tasks live in `docs/BACKLOG.md`; branches merge through PRs into `develop`." Delete `.agent-merge.json` from the new directory before the first commit, since `merge.py` needs the board's claim;
      - **the repository as well:** say that the project has no remote yet, which the global rule requires, and leave it at that.
 7. **Propose the first commit; do not run it.**
    - **Message pattern:** `docs: scaffold <name> from project-template@<short revision> — <what else is in it>`.
    - **The files,** listed individually: the archived tree, `.task-board.json`, and anything written in steps 4 to 6.
    - **Where it lands:** because it is the repository's first commit, it lands on `main` directly. Say so, since the global Git rules otherwise forbid committing to a default branch.
-8. **Push, on the user's go.** Ask once, naming everything: "push `main` to `origin`, then create and push `develop` and make it the default branch?" The second half applies to a project that merges through PRs. Then run each command on its own, outside the sandbox where it is on:
+8. **Push, on the user's go.** Ask once, naming everything: "push `main` to `origin`, then create and push `develop` and make it the default branch?" The second half applies to every project with a `develop`, which is the default. Then run each command on its own, outside the sandbox where it is on:
 
        git -C <target> push -u origin main
-       git -C <target> branch develop main                                   # PR projects
-       git -C <target> push -u origin develop                                # PR projects
-       python3 -I ~/.claude/skills/task-board/setup_board.py <owner>/<name> --default-branch develop   # PR projects
+       git -C <target> switch -c develop main                                # projects with a develop
+       git -C <target> push -u origin develop                                # the same
+       gh repo edit <owner>/<name> --default-branch develop                  # the same
        <claude-clone>/git-hooks/protect-github.sh <owner>/<name>             # public repositories only
 
-   - **Creating `develop` passes the branch hook.**
-   - **The rerun of `setup_board.py`** finds the board set up and only changes the default branch, so that `Closes #N` closes issues.
+   - **Creating `develop` passes the branch hook.** The directory stays on it; branches of work get worktrees of their own.
+   - **`develop` becomes the default branch** so that `Closes #N` closes issues.
    - **For a private repository, skip the last line:** on the free plans GitHub answers 403 there, and the local hook is the guard.
 9. **Tell the user the directory is ready to launch a session from,** and what does not carry over:
    - file-based memory is keyed by working directory, so the new project starts with none;

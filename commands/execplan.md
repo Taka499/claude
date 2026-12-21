@@ -11,7 +11,7 @@ Locate the methodology before writing anything, and use the first of these that 
 2. `_docs/PLANS.md` in this repository
 3. `~/.claude/docs/PLANS.md` — the canonical copy, deployed from the `Taka499/claude` config repo
 
-Read that file in full first: it is non-negotiable that the plan follows it to the letter, and its skeleton (`Purpose / Big Picture`, `Progress`, `Surprises & Discoveries`, `Decision Log`, `Outcomes & Retrospective`, plus the context/steps/validation sections) is what makes a plan resumable by a session with no memory of this conversation.
+Read that file in full first and follow it: its skeleton (`Purpose / Big Picture`, `Progress`, `Surprises & Discoveries`, `Decision Log`, `Outcomes & Retrospective`, plus the context/steps/validation sections) is what makes a plan resumable by a session with no memory of this conversation.
 
 Write the plan where this repository already keeps them — `docs/plans/`, `_docs/`, or whatever pattern its existing plan files follow. If there are none yet, ask where it should live rather than inventing a layout.
 

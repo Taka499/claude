@@ -7,7 +7,7 @@
 # develop directly; no pull-request requirement. No bypass actors, so the rules bind admins too.
 # Re-running updates the ruleset by name instead of adding a second one.
 #
-# Needs gh, so run it outside the sandbox (global CLAUDE.md § Git Operations). GitHub's free plans
+# Needs gh, so run it outside the sandbox (~/.claude/docs/claude-code.md § gh and git under the sandbox). GitHub's free plans
 # enforce rulesets on public repositories only: for a private repository GitHub answers 403
 # "Upgrade to GitHub Pro or make this repository public", and the local hook is the only guard.
 set -eu
