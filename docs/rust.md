@@ -78,6 +78,12 @@ Extracted from `Taka499/gakumas-rehearsal-automation` on 2026-08-05. Rules here 
 
 **egui's default font has no CJK coverage; all Japanese/Chinese text renders as tofu boxes.** Load a system font (Yu Gothic / Meiryo / MS Gothic on Windows) at startup via `ctx.set_fonts()`. Discover this before shipping a localized UI, not after. (gakumas)
 
+**egui panics on font bytes it cannot parse, so check a font before `ctx.set_fonts()`.** An embedded font that is still a Git LFS pointer compiles without complaint and then crashes the app at startup. Parse it first, fall back to a font already loaded, and log what to do (`git lfs pull`, then rebuild). (gakumas, 2026-12-21, epaint 0.29)
+
+**Labels and overlays take the pointer events you meant for something else.** Table cells drawn as labels are selectable text by default and swallow the click on the row or column behind them: `.selectable(false)`. A click area laid over an image also takes the image's right-clicks: give the neighbouring part its own area, and work out what was hit from the pointer's position. (gakumas, 2026-12-21, egui 0.29)
+
+**A resizable `SidePanel` takes the width of its content, so removing a `ScrollArea` can shrink it to its minimum, above all while it is empty.** Claim the space explicitly (`ui.allocate_rect(area, …)`), with and without data. At small window sizes the panel's minimum width can run past the window: lay out within `ui.clip_rect()`. (gakumas, 2026-12-21, egui 0.29)
+
 **In an immediate-mode GUI, anything that reads a file or recomputes a statistic runs many times per second — cache it and recompute only at the moments it can change.** A per-frame CSV re-parse to count flagged rows was replaced by a cached `Copy` pair updated at exactly two events (run finish, save). Similarly, gate expensive texture regeneration on a change counter so idle frames are free. (gakumas)
 
 **Render charts with `plotters` into an in-memory RGBA buffer (`BitMapBackend::with_buffer`) and upload as a texture, rather than re-running a disk-writing pipeline or hand-drawing with `egui::Painter`.** Zero disk I/O, and the live view stays pixel-consistent with the on-disk chart because it is literally the same drawing code. Note the RGB→RGBA conversion step for egui. (gakumas)
@@ -105,6 +111,10 @@ Extracted from `Taka499/gakumas-rehearsal-automation` on 2026-08-05. Rules here 
 **Introduce a trait seam over the OS/hardware-touching operations so the state machine itself becomes unit-testable.** Extracting a `GameOps` trait (window-valid check, clicks, wait-for-page) let the automation state machine get its first tests ever — ordering, resume numbering, abort-vs-error semantics — against a fake, with the real implementation left in place unchanged. (gakumas)
 
 **Asserting on the *parent* of a `tempfile::tempdir()` means asserting on the shared system `%TEMP%`, which carries pollution across runs.** A zip-slip escape test kept failing on the `evil.txt` its own earlier buggy run had written. Nest the fixture one directory deeper so the "escape target" is inside your own tempdir. (gakumas)
+
+**An egui layout can be tested without a window: run the frame with `egui::Context::run` and a `RawInput` of a chosen size, then read the texts and their rectangles from the output shapes.** "Every number is inside the visible area at the smallest window" becomes an assertion, and pointer events in the `RawInput` test hover, click and right-click. Run a few frames first, so that the layout settles. It does not replace the hands-on pass. (gakumas, 2026-12-20, egui 0.29)
+
+**To test text in a rendered image, draw the same text alone and compare the two pixel by pixel.** A check of position and size alone passed with a wrong number of the same width, and the comparison found a clipped letter at once. (gakumas, 2026-12-20)
 
 **Mark binary test fixtures `-text` in `.gitattributes` — autocrlf will otherwise rewrite them on checkout and break anything byte-exact.** This is fatal for signature fixtures: the committed signature no longer matches the on-disk bytes. Verify with `git check-attr text -- <file>` (expect `text: unset`). Large binary fixtures go through Git LFS, and the test docs must tell people to `git lfs pull` first. (gakumas)
 
@@ -172,6 +182,12 @@ Two shell traps here, both measured. `${PIPESTATUS[0]}` is bash-only — zsh lea
 **Sanity-check whether a "cross-platform weight" dependency is actually a problem before hand-rolling.** `arboard` was chosen over ~60 lines of hand-written `unsafe` clipboard code precisely because it writes `CF_DIBV5` (what chat apps and editors read); its idle cross-platform code was judged harmless. (gakumas)
 
 **`tract-onnx` 0.23 loads a PyTorch dynamo-exported ONNX only with `.with_ignore_value_info(true).with_ignore_output_shapes(true)`.** The dynamo exporter annotates every intermediate and output tensor with its symbolic export dimensions (`h`, `w`), and tract refuses to unify them with a concrete input fact (`Impossible to unify Sym(h) with Val(28)`); ignoring the value info lets the fixed input shape drive inference, and outputs then match ONNX Runtime within 1e-3. The 0.23 API also differs from older examples: `into_runnable()` returns `Arc<TypedRunnableModel>`, and tensors are read with `to_plain_array_view`. Pure-Rust CPU inference this way needs no native DLL and runs a small CRNN in ~10–18 ms per crop. Pin the preprocessing as a byte-exact contract with the training code (explicit integer luma formula, no resampling) and test it against fixtures exported from Python — library-default grayscale conversions differ (PIL uses Rec. 601 weights, the `image` crate Rec. 709). (gakumas, 2026-11-20)
+
+**`plotters` with system fonts drops every character the font lacks, without an error or a placeholder box, and a font that is not installed is silently replaced.** Japanese labels vanish on a machine without the expected font. Embed the fonts instead: the `ab_glyph` feature with `register_font`. It replaces system fonts (`ttf`) for every chart in the program, so plan for all of them. Two things change with it. Text sits too high by a fraction of its size that depends on the font, so centre it with one shared correction. Guessed text widths break, so anchor by measured width (`Pos::new(HPos::Right, …)`). (gakumas, 2026-12-20, plotters 0.3.7)
+
+**Set numbers that should line up in a font with equally wide digits.** Many display fonts have proportional digits and no tabular form; a second font for numbers alone is fine, and its Latin edition is a tenth the size of a Japanese one. The SIL Open Font License requires shipping its text with the program. (gakumas, 2026-12-20)
+
+**Ask the charting library where its plotting area is; do not copy its margins into your own constants.** Labels placed with a hand-written left edge sat up to 19 px beside their boxes, because the library had added a margin on top. Keep one function for each column's position, use it for everything drawn or clicked there, and test it against the library (`plotting_area().get_pixel_range()` in `plotters`). (gakumas, 2026-12-20)
 
 ## Distribution, updates & release engineering
 

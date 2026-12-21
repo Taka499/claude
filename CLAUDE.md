@@ -53,6 +53,10 @@ This is the user-level `~/.claude/CLAUDE.md`, applied to every project on this m
 ## UI Design
 
 - **UI copy:** SHOULD NOT add text the layout already says: subtitles restating a heading, a description under every field, captions announcing what a section shows. Let grouping, order and headings do the explaining. Keep what the layout cannot carry: units, empty and error states, a warning that prevents a misread, and the labels and accessible names assistive technology needs. Applies to app UI, not to pages written to explain (`explainer`).
+- **An action shows itself:** SHOULD give every action a visible, familiar mark at rest, highlight its whole target on hover, and answer with the result itself (a thumbnail of the copied image, not only "copied"). A right-click or other hidden gesture MAY be a second way in, never the only one, and a line of text explaining the gesture is not the fix.
+- **What a view is for is visible without scrolling,** at the smallest window size too: let the flexible part (a figure) shrink so the fixed part (its numbers) stays whole. A user who does not notice that a panel scrolls never learns what is below.
+- **Whatever leaves the app explains itself:** a copied or exported image carries its own title, labels, units and sample size, because the interface around it is gone.
+- **Settle a look with rendered options:** SHOULD show two to four mock-ups side by side, made from the user's real data, rather than describe layouts in words. Real data also shows what sample data hides, such as a few extreme values squeezing everything else flat.
 
 ## ExecPlans and ADRs (project layer)
 
