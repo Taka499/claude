@@ -15,7 +15,7 @@ Issue #105.
 
 All are additions. No existing rule changes.
 
-Issue #104 collects lessons from another project for the same section of `CLAUDE.md`. Whichever merges second combines the two, and drops what says the same thing twice.
+Issue #104 (pull request #106, `plans/0054-harvest-gkms-tops-ui.md`) adds lessons from another project to the same section of `CLAUDE.md`. They do not contradict or repeat these; whichever merges second keeps both sets of bullets.
 
 ## Evidence
 
