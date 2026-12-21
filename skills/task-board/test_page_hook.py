@@ -99,7 +99,7 @@ class Hooks(unittest.TestCase):
         self.assertEqual(self.run_hook("restore", {"hook_event_name": "PostToolUse"}), "")
         self.assertEqual(self.page.read_text(), "Updated 12:00\n")
 
-    def test_stop_stamps_the_last_typed_message_and_redraws_in_the_main_checkout_only(self):
+    def test_stop_stamps_the_last_typed_message_of_any_checkout_and_redraws_in_the_main_one_only(self):
         transcript = self.root / "t.jsonl"
         transcript.write_text("\n".join(json.dumps(r) for r in (
             {"type": "user", "timestamp": "2026-11-01T01:00:00Z", "origin": {"kind": "human"},
@@ -114,8 +114,12 @@ class Hooks(unittest.TestCase):
         worktree = Path(tempfile.mkdtemp())
         (worktree / ".task-board.json").write_text((self.root / ".task-board.json").read_text())
         calls.clear()
-        self.run_hook("stop", {"transcript_path": str(transcript), "cwd": str(worktree)}, cwd=worktree,
-                      run=lambda *a, **k: calls.append(a))
+        for hour, seen in (("03", "03"), ("02", "03")):  # a later message moves the stamp on, an earlier one not back
+            transcript.write_text(json.dumps({"type": "user", "timestamp": f"2026-11-01T{hour}:00:00Z",
+                                              "origin": {"kind": "human"}, "message": {"content": "go on"}}) + "\n")
+            self.run_hook("stop", {"transcript_path": str(transcript), "cwd": str(worktree)}, cwd=worktree,
+                          run=lambda *a, **k: calls.append(a))
+            self.assertEqual((self.state / "seen").read_text(), f"2026-11-01T{seen}:00:00+00:00")
         self.assertEqual(calls, [])
 
     def test_bad_input_and_a_missing_transcript_still_exit_zero(self):

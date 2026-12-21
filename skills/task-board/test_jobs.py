@@ -122,7 +122,8 @@ class Answers(unittest.TestCase):
         queued_peer = {"type": "attachment", "timestamp": "2026-11-01T00:06:00Z",
                        "attachment": {"type": "queued_command", "prompt": "#315 approve", "origin": {"kind": "peer"}}}
         blocks = dict(human("", 7), message={"content": [{"type": "text", "text": "#316 done"}]})
-        records = [human("#312 A", 1), human("#312 B", 2, kind="peer"), queued, queued_peer, blocks,
+        records = [human("#312 A", 1), human("#312 B", 2, kind="peer"), human("BRIEF feature/x: #312 B", 3), queued,
+                   queued_peer, blocks,
                    {"type": "user", "timestamp": "not a time", "origin": {"kind": "human"},
                     "message": {"content": "x"}}]
         self.assertEqual([text for _, text in jobs.human_messages(records)], ["#312 A", "#315 approve", "#316 done"])

@@ -671,7 +671,7 @@ def parse_option(text: str) -> dict:
 
 
 def last_seen(state: Path | None, now: datetime) -> datetime:
-    """When the user last looked: the stamp the coordinator's Stop hook writes, or a day ago without one."""
+    """When the user last looked: the stamp that the sessions' Stop hook writes, or a day before `now` without one."""
     try:
         return jobs.utc((state / "seen").read_text(encoding="utf-8").strip())
     except (OSError, ValueError, TypeError, AttributeError):
