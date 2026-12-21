@@ -115,7 +115,7 @@ class Hooks(unittest.TestCase):
         worktree = Path(tempfile.mkdtemp())
         (worktree / ".task-board.json").write_text((self.root / ".task-board.json").read_text())
         calls.clear()
-        for name, hour, latest in (("b", "03", "03"), ("c", "02", "03"), ("c", "04", "04")):  # each session its own file
+        for name, hour, latest in (("b", "03", "03"), ("c", "02", "03"), ("c", "04", "04"), ("c", "01", "04")):  # each session its own file
             other = self.root / f"{name}.jsonl"
             other.write_text(json.dumps({"type": "user", "timestamp": f"2026-11-01T{hour}:00:00Z",
                                          "origin": {"kind": "human"}, "message": {"content": "go on"}}) + "\n")

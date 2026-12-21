@@ -112,9 +112,10 @@ def main(argv: list, stdin: str, cwd: Path | None = None, now: datetime | None =
     elif mode == "stop":
         transcript = given.get("transcript_path") or ""
         typed = last_typed(transcript)
-        if typed is not None:
+        mine = state / board.SEEN / Path(transcript).stem  # a session's own hooks follow one another
+        if typed is not None and typed > (board.stamp_at(mine) or datetime.min.replace(tzinfo=timezone.utc)):
             try:
-                board.write_atomically(state / board.SEEN / Path(transcript).stem, typed.isoformat())
+                board.write_atomically(mine, typed.isoformat())
             except OSError:
                 pass
         if here.resolve() != root.resolve():

@@ -671,16 +671,18 @@ def parse_option(text: str) -> dict:
     return {"key": parts[0].strip(), "text": parts[1].strip(), "cost": parts[2].strip()}
 
 
+def stamp_at(path: Path) -> datetime | None:
+    try:
+        return jobs.utc(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
 def last_seen(state: Path | None, now: datetime) -> datetime:
     """When the user last looked: the latest of the stamps that the Stop hook writes, one file for each session so that two
     hooks at once cannot undo each other (`seen` is from before that), or a day before `now` without one."""
-    found = []
-    for path in [state / "seen", *sorted((state / SEEN).glob("*"))] if state else []:
-        try:
-            found.append(jobs.utc(path.read_text(encoding="utf-8").strip()))
-        except (OSError, ValueError, TypeError, AttributeError):
-            continue
-    return max(found, default=now - timedelta(days=1))
+    paths = [state / "seen", *(state / SEEN).glob("*")] if state else []
+    return max((at for at in map(stamp_at, paths) if at), default=now - timedelta(days=1))
 
 
 def utf8_stdio() -> None:

@@ -1,5 +1,7 @@
 # Plan: jobs for the user and an attention page on the task board
 
+> Superseded in part by `plans/0058-ask-less.md` (2026-12-22): the Stop hook stamps in every session, not the coordinator's alone.
+
 ## Goal
 
 gkms-contest-ai runs one coordinating session and up to four worker sessions, each worker in a worktree of its own. Its board is a local JSON file, written by a project script and rendered to a Markdown page. Its rules live in instruction prose. A review of the coordinator's transcripts from 2026-10-24 to 11-01 found four failures:
