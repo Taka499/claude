@@ -186,7 +186,7 @@ def human_messages(records) -> list:
             origin = attachment.get("origin") or record.get("origin") or {}
             if attachment.get("type") == "queued_command" and origin.get("kind") == "human":
                 text = attachment.get("prompt") if isinstance(attachment.get("prompt"), str) else None
-        if text and not text.lstrip().startswith("BRIEF "):
+        if text and not text.startswith("BRIEF "):
             try:
                 found.append((parse_time(record["timestamp"]), text))
             except ValueError:

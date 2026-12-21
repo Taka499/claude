@@ -109,24 +109,26 @@ class Hooks(unittest.TestCase):
         calls = []
         self.run_hook("stop", {"transcript_path": str(transcript), "cwd": str(self.root)},
                       run=lambda *a, **k: calls.append((a, k)))
-        self.assertEqual((self.state / "seen").read_text(), "2026-11-01T01:00:00+00:00")
+        seen = lambda: page_hook.board.last_seen(self.state, NOW).isoformat()
+        self.assertEqual(seen(), "2026-11-01T01:00:00+00:00")
         self.assertEqual(calls[0][0][0][-1], "page")
         worktree = Path(tempfile.mkdtemp())
         (worktree / ".task-board.json").write_text((self.root / ".task-board.json").read_text())
         calls.clear()
-        for hour, seen in (("03", "03"), ("02", "03")):  # a later message moves the stamp on, an earlier one not back
-            transcript.write_text(json.dumps({"type": "user", "timestamp": f"2026-11-01T{hour}:00:00Z",
-                                              "origin": {"kind": "human"}, "message": {"content": "go on"}}) + "\n")
-            self.run_hook("stop", {"transcript_path": str(transcript), "cwd": str(worktree)}, cwd=worktree,
+        for name, hour, latest in (("b", "03", "03"), ("c", "02", "03"), ("c", "04", "04")):  # each session its own file
+            other = self.root / f"{name}.jsonl"
+            other.write_text(json.dumps({"type": "user", "timestamp": f"2026-11-01T{hour}:00:00Z",
+                                         "origin": {"kind": "human"}, "message": {"content": "go on"}}) + "\n")
+            self.run_hook("stop", {"transcript_path": str(other), "cwd": str(worktree)}, cwd=worktree,
                           run=lambda *a, **k: calls.append(a))
-            self.assertEqual((self.state / "seen").read_text(), f"2026-11-01T{seen}:00:00+00:00")
+            self.assertEqual(seen(), f"2026-11-01T{latest}:00:00+00:00")
         self.assertEqual(calls, [])
 
     def test_bad_input_and_a_missing_transcript_still_exit_zero(self):
         self.assertEqual(page_hook.main(["restore"], "not json", cwd=self.root, now=NOW,
                                         paths=(self.root, self.state)), 0)
         self.run_hook("stop", {"transcript_path": "/no/such/file"})
-        self.assertFalse((self.state / "seen").exists())
+        self.assertFalse((self.state / page_hook.board.SEEN).exists())
 
     def test_the_main_checkout_is_found_from_a_worktree(self):
         main_root = Path(tempfile.mkdtemp())

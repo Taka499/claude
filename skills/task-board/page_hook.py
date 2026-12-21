@@ -11,8 +11,8 @@
   A page that differs, and is not older than the copy, was written by hand: it is put back, the catch is logged in
   .git/task-board/restores.log (`check` counts them), and after a tool call the session is told why. A page older
   than the copy is the helper's own write in progress, and is left alone.
-- **stop** records when the user last typed in this session, where that is later than in any other of the project's,
-  which "Since you last looked" counts from. In the main checkout it then draws the page again.
+- **stop** records when the user last typed in this session; "Since you last looked" counts from the latest over the
+  project's sessions. In the main checkout it then draws the page again.
 Each reads the hook's JSON on stdin and exits 0 whatever happens: a failing hook must not stop the session.
 Tests: python3 -m unittest discover -s skills/task-board
 """
@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 # -I leaves this file's folder off sys.path; board.py and jobs.py sit beside it.
@@ -110,10 +110,11 @@ def main(argv: list, stdin: str, cwd: Path | None = None, now: datetime | None =
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
                                                          "additionalContext": TOLD.format(page=page)}}))
     elif mode == "stop":
-        typed = last_typed(given.get("transcript_path") or "")
-        if typed is not None and typed > board.last_seen(state, datetime.min.replace(tzinfo=timezone.utc) + timedelta(days=1)):
+        transcript = given.get("transcript_path") or ""
+        typed = last_typed(transcript)
+        if typed is not None:
             try:
-                board.write_atomically(state / "seen", typed.isoformat())
+                board.write_atomically(state / board.SEEN / Path(transcript).stem, typed.isoformat())
             except OSError:
                 pass
         if here.resolve() != root.resolve():

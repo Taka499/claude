@@ -5,7 +5,7 @@ description: End-of-task ritual that mines the current session for durable learn
 
 # Harvest Session
 
-A session's hard-won knowledge evaporates when the context window closes. This ritual runs the Continuous Learning rule (global `CLAUDE.md` § Continuous Learning) deliberately instead of hoping it fires: review what happened, extract what should outlive the session, and propose a home for each item. Nothing is written without the user's confirmation.
+A session's hard-won knowledge evaporates when the context window closes. This ritual runs the Continuous Learning rule (global `CLAUDE.md` § Continuous Learning) deliberately instead of hoping it fires: review what happened, extract what should outlive the session, and propose a home for each item. Nothing stays without the user's confirmation: for what goes in by a pull request, or with a branch, that is its merge, and for anything else, such as a memory file, their answer.
 
 ## 1. Mine the session
 
@@ -37,7 +37,7 @@ For each item, propose ONE destination, using the narrowest scope that fully con
 Present the findings as a short list — claim, evidence from the session, proposed home — and let the user strike or re-route items. Those that go in by a pull request or with a branch need no answer first: the user strikes them there. Then write the rest that were accepted:
 
 - Project-local captures: edit the files directly, propose the commit per the repo's discipline.
-- Central-repo captures: make the change in the local `claude` repo clone on a feature branch and open the PR, per that repo's README — never edit the deployed `~/.claude` copies outside a branch.
+- Central-repo captures: make the change in the local `claude` repo clone on a feature branch and open the PR, which is itself the question to the user, per that repo's README — never edit the deployed `~/.claude` copies outside a branch.
 
 Expect most sessions to yield zero to two items. An empty harvest is a valid result; say so and stop rather than manufacturing learnings.
 

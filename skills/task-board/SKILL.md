@@ -13,7 +13,7 @@ A project that keeps its tasks on a GitHub board says so in its `CLAUDE.md`, and
 - **Status** says where an item stands, and whose move it is. Needs you and Triage are the user's; Todo and In Progress are a session's:
   - **Needs you:** a job for the user (below), waiting for their answer. No session works on anything here.
   - **Triage:** recorded, not yet accepted for work. An item with no Status counts as Triage. That is where `sync` puts every open issue missing from the board, the user's and strangers' alike, and where a board with GitHub's auto-add puts new ones.
-  - **Todo:** the user has queued it for work.
+  - **Todo:** queued for work, by the user or on their standing permission (step 2).
   - **In Progress:** a session has claimed it.
   - **Done:** merged into the integration branch, and closed.
 - **Priority** has the options Urgent, High, Medium and Low. An issue without one counts as the middle option, Medium. The user sets it. Where it lives depends on who owns the board:
@@ -134,7 +134,7 @@ A project whose `.task-board.json` names a `page` gets one generated page that a
 - **In progress:** one line per claimed issue: its goal, step n of m, now, next, and whose turn it is. The turn is yours when a job holds the work up.
 - **Since you last looked:** answers, merges, the coordinator's calls and findings since the user's last message in any session of the project, at most 10 lines, then a link.
 
-**When it is drawn:** every step that writes to the board draws it again, in the main checkout, whichever worktree the step ran in. So does `board.py page`, and the coordinator's Stop hook.
+**When it is drawn:** every step that writes to the board draws it again, in the main checkout, whichever worktree the step ran in. So does `board.py page`, and the Stop hook of a session in the main checkout.
 - **The first line** reads `Updated HH:MM`, or `Out of date since HH:MM: …` when the board could not be read.
 - **Its settings** come from the main checkout's own `.task-board.json`.
 
@@ -160,7 +160,7 @@ A project whose `.task-board.json` names a `page` gets one generated page that a
 - **Work only on ready items,** or on one the user names and has queued.
 - **Change only the issues you file or have claimed:** comment, move, close. Never edit or close anyone else's issue, and never delete a comment. GitHub cannot restore one. Four steps are the exceptions, each by its own rule:
   - **`sync`** adds open issues missing from the board, in Triage;
-  - **`queue`** acts on the user's ask;
+  - **`queue`** acts on the user's ask, or on their standing permission in the project's `CLAUDE.md`;
   - **`note`** adds its marked comment to any open issue;
   - **`answer`** closes any open job, on the user's own words.
 - **A question for the user is a job, never a message only.** A worker files its own with `ask`; only the user's words close it.
