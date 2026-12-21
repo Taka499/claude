@@ -70,12 +70,12 @@ Extracted from `Taka499/ss-assist` on 2026-08-05. Rules here apply to any TS/web
 
 **Set Vite's `base` to the repo subpath when deploying to project-scoped GitHub Pages.** `base: '/<repo>/'` in `vite.config.ts` is required for asset URLs to resolve under `user.github.io/<repo>/`; forgetting it produces a blank page with 404s on the JS bundle.
 
-**Where the page's state is worth sharing, keep it in the address, not only behind a share button.** People copy the address bar. Write the state there on every edit with `history.replaceState`, which adds no step to Back. Three things follow (gkms-tops, 2026-12-19):
+**Where the page's state is worth sharing, keep it in the address, not only behind a share button.** People copy the address bar. Write the state there as it is edited with `history.replaceState`, which adds no step to Back. Browsers throw a `SecurityError` when it is called too often, as while typing or dragging: catch it, group rapid edits, and always write the last state. Three things follow (gkms-tops, 2026-12-19):
 - *After `#`, the state is not sent to the server.*
 - *A link already sent cannot be called back.* Put a version number first in the text and keep reading every older version. Leave out what the page can work out itself, so that a corrected rule also corrects old links.
 - *If the page also saves such states in the browser,* a reload looks like someone else's link and saves a copy each time. Keep the saved entry's id in `history.state`: a reload or Back has it, a pasted link does not.
 
-**A picture the page exports travels without the page, so put on it what the page around it said:** the item's own name, and `Created via <address>`. Show that line only in the picture. With `html2canvas`, `onclone` can set an attribute on the copied document, and the CSS keys on it; the same attribute can hold the picture to the light theme. Version 1.4.1 ignores CSS `filter`, so dim an image with `opacity` over black instead. Look at a picture made at 320 px too: a long name beside the address was squeezed into a column until the line could wrap (gkms-tops, 2026-12-20).
+**A picture the page exports travels without the page, so put on it what the page around it said:** the item's own name, and `Created via <address>`. Show that line only in the picture. With `html2canvas`, `onclone` can set an attribute on the copied document, and the CSS keys on it; the same attribute can hold the picture to the light theme. The default renderer of version 1.4.1 (without `foreignObjectRendering`) ignores CSS `filter`, so dim an image with `opacity` over black instead. Look at a picture made at 320 px too: a long name beside the address was squeezed into a column until the line could wrap (gkms-tops, 2026-12-20).
 
 ## TypeScript strict-mode practices
 

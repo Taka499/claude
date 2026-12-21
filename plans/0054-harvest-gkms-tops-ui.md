@@ -26,7 +26,7 @@ All from gkms-tops, its plan's decision log and issues:
 - **Changed values** (2026-12-20): the text first marked changed words in blue. The user asked for a second colour for a second cause, then for the original value with signed changes behind it.
 - **Address** (2026-12-19): the user noticed that the link could be had only from the share button, while the reference's address bar can be copied. The first version cleared the address after opening a link, to avoid the copies described in the note.
 - **Picture** (2026-12-20): the user asked for a line naming the website, then for the deck's name and "Created via" with the address. A name of nearly 40 characters at 320 px was squeezed to a few characters a line in the first version, seen only in a picture made at that width.
-- **`html2canvas`**: version 1.4.1's source reads no `filter` property (checked 2026-12-22). It does handle `box-shadow`.
+- **`html2canvas`**: version 1.4.1's default canvas renderer implements no `filter` (its source, checked 2026-12-22); the one behind `foreignObjectRendering` leaves the styles to the browser. The default one does handle `box-shadow`.
 
 Not included: lessons that are not about design (how rules taken from a request were misread, checks over all generated data, a browser with an empty profile for acceptance on a live page). They can be harvested separately.
 
