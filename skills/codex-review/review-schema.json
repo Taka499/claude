@@ -1,0 +1,39 @@
+{
+  "$comment": "The shape of Codex's final message for /codex-review (codex exec --output-schema). verdict.py checks it again on its own; plan 0046.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["earlier", "findings", "verdict"],
+  "properties": {
+    "earlier": {
+      "description": "One entry for each earlier finding the prompt lists as to be fixed, by its number there. One left out stays open. A settled finding only when you have evidence against its reason. Otherwise empty.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "status", "note"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^F[1-9][0-9]{0,8}$"},
+          "status": {"enum": ["FIXED", "NOT FIXED", "FIXED DIFFERENTLY"]},
+          "note": {"description": "For NOT FIXED, what is still open and the evidence for it; otherwise what settles it.", "type": "string"}
+        }
+      }
+    },
+    "findings": {
+      "description": "Every new finding of this round. They have no numbers: verdict.py gives them theirs. An earlier finding still open is NOT FIXED under earlier, not a new finding.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "area", "title", "evidence", "fix"],
+        "properties": {
+          "severity": {"enum": ["P1", "P2", "P3", "UNVERIFIED"]},
+          "area": {"description": "What the finding puts at risk. Other when it is none of the first three.", "enum": ["security", "auth", "data-loss", "other"]},
+          "title": {"type": "string"},
+          "evidence": {"type": "string"},
+          "fix": {"type": "string"}
+        }
+      }
+    },
+    "verdict": {"enum": ["LGTM", "CHANGES REQUESTED", "INCOMPLETE"]}
+  }
+}

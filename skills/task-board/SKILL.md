@@ -5,12 +5,13 @@ description: Work a project's tasks on its GitHub board — find the next ready 
 
 # Task board
 
-A project that keeps its tasks on a GitHub board says so in its `CLAUDE.md`, and has a `.task-board.json` at its root. The board is the record of what is queued, who is working on it and what is done, so no project keeps a second list beside it. The helper `board.py`, beside this file, is the only way a session changes the board. It works by name and looks up the board's internal IDs itself, so a wrong ID cannot set the wrong field. `setup_board.py`, beside it, sets a board up. Design and decisions: the `Taka499/claude` repo's `plans/0030-issues-workflow.md`, `plans/0033-task-board-default.md` for setup, user-owned boards and `sync`, and `plans/0036-task-board-jobs-and-page.md` for jobs for the user, progress, notes and the attention page.
+A project that keeps its tasks on a GitHub board says so in its `CLAUDE.md`, and has a `.task-board.json` at its root. The board is the record of what is queued, who is working on it and what is done, so no project keeps a second list beside it. The helper `board.py`, beside this file, is the only way a session changes the board. It works by name and looks up the board's internal IDs itself, so a wrong ID cannot set the wrong field. `setup_board.py`, beside it, sets a board up. Design and decisions: the `Taka499/claude` repo's `plans/0030-issues-workflow.md`, `plans/0033-task-board-default.md` for setup, user-owned boards and `sync`, and `plans/0036-task-board-jobs-and-page.md` for jobs for the user, progress, notes and the attention page, and `plans/0039-task-board-needs-you-column.md` for the Needs you column and the `needs-you` label.
 
 ## The board
 
 - **One issue is one backlog item,** sized to one branch. If the work needs an ExecPlan, the plan cites the issue (`#N`) and keeps its own design and progress. A plan whose milestones each take a branch of their own gets one issue per milestone, each closed when its branch merges. Never split one item into milestone sub-issues: its progress would then be kept in two places.
-- **Status** says where an item stands:
+- **Status** says where an item stands, and whose move it is. Needs you and Triage are the user's; Todo and In Progress are a session's:
+  - **Needs you:** a job for the user (below), waiting for their answer. No session works on anything here.
   - **Triage:** recorded, not yet accepted for work. An item with no Status counts as Triage. That is where `sync` puts every open issue missing from the board, the user's and strangers' alike, and where a board with GitHub's auto-add puts new ones.
   - **Todo:** the user has queued it for work.
   - **In Progress:** a session has claimed it.
@@ -22,11 +23,14 @@ A project that keeps its tasks on a GitHub board says so in its `CLAUDE.md`, and
 - **Ready work** is Todo with no open blocker, ordered by Priority, then oldest first. A job for the user is never ready work, and neither is an issue whose task-board block is malformed.
 - **A job for the user** is an issue of its own, of one of four kinds:
   - **decide:** the user picks one of 2 or 3 options;
-  - **approve:** a merge, with its push;
+  - **approve:** a merge, with its push, in a project that merges locally (through PRs, the user approves by merging);
   - **capture:** data the user collects;
   - **run:** a command only the user can run.
 
-  The work it holds up is blocked by it, so that work waits. A job goes straight to Todo: it is the user's own work, so the Triage gate does not apply.
+  The work it holds up is blocked by it, so that work waits. A job goes straight to **Needs you**, and carries the label `needs-you`: it is the user's own work, so the Triage gate does not apply.
+  - **The column** shows a board's open jobs apart from the sessions' work, with no page and no coordinator.
+  - **The label** lists the open jobs of every repository at once, which a board's column cannot: `https://github.com/issues?q=is%3Aopen+label%3Aneeds-you+org%3Atia-tools`, or `gh search issues --label needs-you --state open --owner tia-tools --owner Taka499`.
+  - **What makes an issue a job is its task-board block,** not the column or the label. `sync` labels an open job that lacks the label, and moves one found in Triage or Todo back to Needs you. A job in any other Status, or one whose item is archived, stays where it is. An issue the user moves to Needs you by hand is theirs to keep there; no step picks it up.
 - **The task-board block.** A job, and a work issue with progress, carries its lines as JSON in an HTML comment at the end of its text, under a readable copy. The helper writes the block and checks it on every write and read.
   - **The lines:** each is one line of at most 120 characters, with no bare internal ID. An ID such as E193 needs a plain explanation in parentheses after it. A project may set its own ID pattern (§ Setting up a project's board).
   - **A block in a bad shape** is reported as malformed, never shown as content.
@@ -42,7 +46,7 @@ python3 -I ~/.claude/skills/task-board/board.py <step> …
 
 `gh` runs with whatever login it has:
 - **with Claude Code's sandbox off,** the user's own;
-- **where the sandbox is on,** the project's token from its `GH_CONFIG_DIR` (global `CLAUDE.md` § Git Operations).
+- **where the sandbox is on,** the project's token from its `GH_CONFIG_DIR` (`~/.claude/docs/claude-code.md` § `gh` and git under the sandbox).
 
 A board needs the login's `project` scope. Without it every step fails with `requires one of the following scopes: ['read:project']`, and the user adds it once with `gh auth refresh -h github.com -s project`.
 
@@ -65,6 +69,8 @@ On 3, read the message and do not force the step another way. A step that failed
      - **It stops with exit 2** if GitHub changed a shape the helper relies on, or stopped supporting the pinned REST version.
      - **Either way it says what.** A `warn:` line, such as the pinned REST version being marked deprecated, goes to the user, and the session can carry on.
    - **`sync`** puts every open issue of the repository that is missing from the board on it, in Triage. That covers issues the user or a stranger opened since the last session. Report its count to the user only when it added any.
+     - **It also settles the open jobs:** one found in Triage or Todo moves to Needs you, and one without the `needs-you` label gets it. That carries over a job filed before the column existed, and one a hand moved.
+   - **A board without the Needs you option** stops every step with exit 1, naming `setup_board.py`: tell the user, who reruns it for that repository (§ Setting up a project's board). It adds the option and changes nothing else.
 1. **What is next:** `ready` (`--json` for a list to parse). Take the top item, unless the user names one.
 2. **Claim it before any work,** before the branch's first commit: `claim N --branch <branch> --worktree <path>`. This moves it to In Progress and comments the branch. If another session's claim comment is earlier, the step exits 3: leave that issue and take the next. If the user asks for work on an issue still in Triage, run `queue N [--priority <option>]` first. Only the user's ask allows that, because Triage is their gate.
    - **Work the user asks for with no issue covering it,** such as "go on with the plan" or a named milestone: `file --todo --title …` first, since the user's ask is what queues it, then claim it. An empty `ready` list does not mean the board has nothing to do with the work.
@@ -76,9 +82,9 @@ On 3, read the message and do not force the step another way. A step that failed
 5. **Stopping before it is done:** `release N --branch <branch> --reason "…"`. It returns to Todo with your reason as a comment. Only the branch holding the claim may release it.
 6. **Done:** a finished branch that is not merged yet is not Done. Which way the issue closes depends on how the project merges. Its `CLAUDE.md` says which.
    - **Through PRs:**
-     1. Push the branch; a push asks the user.
-     2. Open a PR into the integration branch, sandboxed: `gh pr create --base develop --title … --body "Closes #N"`. Follow it with the evidence the merge request needs: checks, the Codex verdict, the ExecPlan.
-     3. The user merges it on GitHub. GitHub then closes the issue, and the board's "Item closed" workflow moves it to Done; there is nothing to run.
+     1. Push the branch: a plain `git push` to its same-named branch on `origin`, which an approved task may do without asking (global `CLAUDE.md` § Git Operations), unless the project's own `CLAUDE.md` wants pushes asked.
+     2. Open a PR into the integration branch, sandboxed: `gh pr create --base <integration branch> --title … --body "Closes #N"`, with `develop` in a Git-flow project and the default branch where the project has no `develop`. Follow it with the evidence the merge request needs: checks, the Codex verdict, the ExecPlan.
+     3. In a project whose `develop` holds an `.agent-merge.json`, run `merge.py` on it once its review is finished (the `codex-review` skill, § Merging without the user's go): it merges the PR, or says why not. Every other PR the user merges on GitHub, one that `merge.py` leaves to them included: say in your reply that it waits, and why. Either way, GitHub then closes the issue, and the board's "Item closed" workflow moves it to Done; there is nothing to run.
 
      `Closes #N` works only when the PR merges into the repository's **default** branch, so a Git-flow project makes `develop` its default branch on GitHub.
 
@@ -96,7 +102,7 @@ On 3, read the message and do not force the step another way. A step that failed
      - **If either fails,** fix it before asking for the merge: the description with `gh pr edit <PR> --body-file …`, a commit message by asking the user how, since rewriting a pushed commit needs their permission.
 
      If the user closes the PR without merging, `release` the issue.
-   - **By local merges:** only after the user-approved merge into the integration branch (`develop`, or `main` where that is the only branch), run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
+   - **By local merges,** in a project whose `CLAUDE.md` says so: only after the merge into the integration branch (`develop`, or `main` where that is the only branch), which the user approved, run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
 
    Either way, only the branch holding the claim closes the issue.
 
@@ -107,7 +113,7 @@ On 3, read the message and do not force the step another way. A step that failed
      --recommend "A|finding such gaps is what the full logs are for" --holds-up 298
    board.py ask --kind approve --title "merge help-pages into develop and push" --summary "checks green, the one finding fixed"
    ```
-   `--holds-up` names the work it holds up; `capture` and `run` take `--summary` like `approve`.
+   `--holds-up` names the work it holds up; `capture` and `run` take `--summary` like `approve`. The job lands in Needs you with the `needs-you` label, which the step creates in a repository that lacks it.
    - **A worker files its own question:** a question for the user is filed with `ask`, holding up its own issue, before it is sent to anyone. The coordinator does not answer it.
    - **The coordinator** files its own jobs, such as merge approvals and captures, and bundles related ones into one.
 8. **The user's answer:** the user types it in a terminal cell, as `#312 A`. The session holding those words then runs `board.py answer 312 --quote "#312 A"`.
@@ -116,14 +122,14 @@ On 3, read the message and do not force the step another way. A step that failed
    - **After a resume** under a new session, the words are not in the current transcript; ask the user to type them again.
    - **A refusal** (exit 3) says why; never answer in the user's place.
 
-   `board.py job-state 312` prints a job's state, and the answer that closed it.
+   `board.py job-state 312` prints a job's state, and the answer that closed it. `board.py holder 298` prints the issue as `owner/repo#298`, and the branch that holds its claim.
 9. **Progress, by the branch holding the claim:** `board.py progress 298 --branch <branch> --goal "…" --step 3 --of 5 --now "…" --next "…"`.
 10. **A coordinator's own call, or a finding:** `board.py note 298 --decided --text "…"` or `--finding`. This is a marked comment on any open issue; the page lists it under Since you last looked.
 
 ## The attention page
 
 A project whose `.task-board.json` names a `page` gets one generated page that answers, without a click:
-- **Needs you:** every open job, at most 5 lines each, linked, with what it holds up, how long it has waited, and how to answer. A warning line appears when more than 7 are open.
+- **Needs you:** a table, one row per open job, oldest first. Its columns are the linked number, the kind, the question, the options with their costs, the recommendation, what the job holds up, how long it has waited, and how to answer. A warning line appears above it when more than 7 are open (`plans/0038-task-board-needs-you-table.md`).
 - **The project's own blocks,** such as its goals, from `page_blocks`.
 - **In progress:** one line per claimed issue: its goal, step n of m, now, next, and whose turn it is. The turn is yours when a job holds the work up.
 - **Since you last looked:** answers, merges, the coordinator's calls and findings since the user's last message in the coordinator's cell, at most 10 lines, then a link.
@@ -175,7 +181,7 @@ python3 -I ~/.claude/skills/task-board/setup_board.py <owner>/<repo> --checkout 
 **What it does:**
 - **The board:** it creates one linked to the repository and titled with its name, or reuses the open one already so;
 - **Private,** for both kinds of owner;
-- **Status options:** `Triage`, `Todo`, `In Progress`, `Done`, in that order. The options already there keep their IDs, so no item loses its Status;
+- **Status options:** `Needs you`, `Triage`, `Todo`, `In Progress`, `Done`, in that order. The options already there keep their IDs, so no item loses its Status;
 - **Priority:**
   - on an organization's board, the organization's issue field;
   - on a user's board, a field of the board's own;
@@ -193,13 +199,13 @@ Every step reads the board first and changes only what differs. So a rerun finis
 
 **Then, in the repository:**
 - commit `.task-board.json`;
-- add to `CLAUDE.md` a Tasks section: "Tasks live on the GitHub board `<owner>` project `<number>`; work them with the `task-board` skill." Add how the project merges: through PRs into `develop`, closing issues with `Closes #N`, or by local merges with `done`;
+- add to `CLAUDE.md` a Tasks section: "Tasks live on the GitHub board `<owner>` project `<number>`; work them with the `task-board` skill." Add how the project merges: through PRs into `develop`, closing issues with `Closes #N`, with `merge.py` merging those that need no go from the user where `develop` holds an `.agent-merge.json`; or by local merges with `done`;
 - in an existing repository, do both on a feature branch, as any change;
 - run `sync` once, to bring in the issues opened before the board existed.
 
 **Two things the script never does:**
 - **GitHub's auto-add is never turned on.** No API can, and `sync` does its work. A board set up earlier by hand may keep it; with `file`'s race fixed it does no harm.
-- **The tokens are never touched.** While the sandbox is on, a project's token must also reach the repository: add it to the owner's token for that visibility on GitHub's token page (`~/.config/gh-tokens/<owner>-public` or `-private`, per global `CLAUDE.md` § Git Operations). No API can add a repository to a token. The token needs:
+- **The tokens are never touched.** While the sandbox is on, a project's token must also reach the repository: add it to the owner's token for that visibility on GitHub's token page (`~/.config/gh-tokens/<owner>-public` or `-private`, per `~/.claude/docs/claude-code.md` § `gh` and git under the sandbox). No API can add a repository to a token. The token needs:
   - **Repository permissions:** Issues and Pull requests, Read and write;
   - **Organization permissions,** for an organization's board:
     - **Projects, Read and write.** It reaches every board of the organization: while a public token holds it, no board of that owner may hold private data;

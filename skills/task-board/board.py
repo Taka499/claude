@@ -6,7 +6,7 @@ board, so no session has to look up the board's internal IDs, and a wrong ID can
 `.task-board.json` at the repository root, for example
     {"owner": "tia-tools", "project": 3, "repo": "tia-tools/gkms-hif-final-stats"}
 and calls `gh` with whatever login gh has: the user's own while Claude Code's sandbox is off, or the project's token
-from GH_CONFIG_DIR where it is on (global CLAUDE.md § Git Operations). The owner may be an organization or a user.
+from GH_CONFIG_DIR where it is on (~/.claude/docs/claude-code.md § gh and git under the sandbox). The owner may be an organization or a user.
 
 What it relies on, and why (plans 0031 and 0033 in the Taka499/claude repo):
 - the board through GitHub's GraphQL API only, via `gh api graphql`: GA since 2022, breaking changes announced at
@@ -19,7 +19,8 @@ Standard library only; Python 3.9 or later.
 
 Usage:
     python3 -I board.py check                                   (read-only: is the board and the API as expected?)
-    python3 -I board.py sync                     (put the repository's open issues missing from the board in Triage)
+    python3 -I board.py sync        (put the repository's open issues missing from the board in Triage, and every
+                                     open job for the user in Needs you, labelled needs-you: plan 0039)
     python3 -I board.py ready [--json]
     python3 -I board.py file (--triage | --todo [--priority NAME]) --title TITLE [--body BODY] [--blocked-by 3,7]
     python3 -I board.py queue N [--priority NAME]               (only when the user asks: Triage is their gate)
@@ -30,6 +31,7 @@ Usage:
                             [--summary TEXT] [--holds-up 298,301] [--note TEXT]   (a job for the user: plan 0036)
     python3 -I board.py answer N --quote "the user's own words"   (closes a job, only on the user's typed words)
     python3 -I board.py job-state N [--json]
+    python3 -I board.py holder N                                (OWNER/REPO#N, and the branch that holds the claim)
     python3 -I board.py progress N --branch BRANCH --goal TEXT --step S --of M --now TEXT --next TEXT
     python3 -I board.py note N (--decided | --finding) --text TEXT
     python3 -I board.py page                                    (draw the attention page, where .task-board.json names one)
@@ -60,8 +62,14 @@ STATUS_FIELD, PRIORITY_FIELD = "Status", "Priority"
 ORGANIZATION, USER = "Organization", "User"
 # On by default on every new board, and sets Todo on every item added, so nothing would wait in Triage (plan 0033 D6).
 ITEM_ADDED_WORKFLOW = "Item added to project"
-TRIAGE, TODO, IN_PROGRESS, DONE = "Triage", "Todo", "In Progress", "Done"
-STATUSES = (TRIAGE, TODO, IN_PROGRESS, DONE)
+# Each Status has one side to move it: Needs you and Triage are the user's, Todo and In Progress a session's (plan
+# 0039). The order is the board's columns, left to right.
+NEEDS_YOU, TRIAGE, TODO, IN_PROGRESS, DONE = "Needs you", "Triage", "Todo", "In Progress", "Done"
+STATUSES = (NEEDS_YOU, TRIAGE, TODO, IN_PROGRESS, DONE)
+# The label every job for the user carries, so one search lists the open jobs of every repository at once, which a
+# board's column cannot: is:open label:needs-you. The column is per board; the label is set once and never changes.
+JOB_LABEL, JOB_LABEL_COLOR = "needs-you", "D93F0B"
+JOB_LABEL_TEXT = "A job for the user: decide, approve, capture or run (task-board)"
 # Markers at the start of the comments this script writes, so a later run can read the claim history back.
 CLAIM, RELEASE, DONE_MARK = "task-board claim:", "task-board release:", "task-board done:"
 ANSWER_MARK = "task-board answer:"
@@ -299,7 +307,9 @@ def parse_board_page(page_json: str, project: int):
     options = {option["name"]: option["id"] for option in listed}
     missing = [option for option in STATUSES if option not in options]
     if missing:
-        raise BoardError(f"the board's {STATUS_FIELD} field lacks the option(s) {', '.join(missing)}")
+        raise BoardError(f"the board's {STATUS_FIELD} field lacks the option(s) {', '.join(missing)}; rerun the"
+                         f" task-board skill's setup_board.py for this repository, which adds them and keeps the"
+                         f" others")
     board_priority = parse_board_priority(fields.get(PRIORITY_FIELD)) if owner_type == USER else None
     status_field = StatusField(board["id"], field["id"], options, owner_type, board_priority)
     page = board.get("items")
@@ -483,6 +493,34 @@ def is_job(issue: dict, pattern: str = jobs.DEFAULT_ID_PATTERN, login: str | Non
     return bool(data) and data["kind"] in jobs.JOB_KINDS
 
 
+def labels_of(issue: dict) -> list:
+    """The names of an issue's labels. Without the list, a job would read as unlabelled and be labelled again on
+    every `sync`, so its absence stops the run."""
+    labels = issue.get("labels")
+    if not isinstance(labels, list) or not all(isinstance(label, dict) and isinstance(label.get("name"), str)
+                                               for label in labels):
+        raise GhError(f"issue {issue.get('number')!r} came back without its labels")
+    return [label["name"] for label in labels]
+
+
+def unsettled_jobs(items: list, issues: list, repo: str, pattern: str = jobs.DEFAULT_ID_PATTERN,
+                   login: str | None = None) -> list:
+    """(number, the board's item or None, whether it lacks the label) of each open job for the user that is not
+    where a job belongs: in Needs you, labelled. The item is given where it must move: one in Triage (no Status
+    counts) or Todo, where jobs were filed before plan 0039, or where a hand moved it. A job in any other Status
+    is left there, and one with no item on the board, such as an archived one, is only labelled."""
+    found = []
+    for issue in sorted(issues, key=lambda entry: entry["number"]):
+        if not is_job(issue, pattern, login):
+            continue
+        item = item_for(items, issue["number"], repo)
+        move = item if item is not None and status_of(item) in (TRIAGE, TODO) else None
+        unlabelled = JOB_LABEL not in labels_of(issue)
+        if move is not None or unlabelled:
+            found.append((issue["number"], move, unlabelled))
+    return found
+
+
 def malformed(issues: list, pattern: str = jobs.DEFAULT_ID_PATTERN, login: str | None = None) -> list:
     """(number, reason) of each open issue whose task-board block is malformed."""
     return [(issue["number"], error) for issue in issues for _, error in [block_of(issue, pattern, login)] if error]
@@ -534,17 +572,22 @@ def own_comments(comments: list, login: str) -> list:
     return sorted(own, key=lambda comment: comment["createdAt"])
 
 
+def first_word(text: str) -> str:
+    """Up to the first ASCII space: git allows the others in a branch name."""
+    return ((text.encode().split() or [b""])[0]).decode()
+
+
 def claim_holder(comments: list, login: str):
     """The branch holding the claim: the earliest claim comment since the last release or done comment, or None.
     Only comments written by `login`, the account every session acts as, count. On a public repository anyone can
     comment, and a stranger's marker comment must not take, block or end a claim."""
     holder = None
     for comment in own_comments(comments, login):
-        body = (comment.get("body") or "").strip()
+        body = (comment.get("body") or "").lstrip()
         if body.startswith(RELEASE) or body.startswith(DONE_MARK):
             holder = None
         elif body.startswith(CLAIM) and holder is None:
-            holder = body[len(CLAIM):].split()[0] if body[len(CLAIM):].split() else ""
+            holder = first_word(body[len(CLAIM):])
     return holder
 
 
@@ -553,11 +596,10 @@ def last_marker(comments: list, login: str):
     None. Lets `done` recognise its own earlier, half-finished run."""
     last = None
     for comment in own_comments(comments, login):
-        body = (comment.get("body") or "").strip()
+        body = (comment.get("body") or "").lstrip()
         for kind, marker in (("claim", CLAIM), ("release", RELEASE), ("done", DONE_MARK)):
             if body.startswith(marker):
-                words = body[len(marker):].replace(":", " ").split()
-                last = (kind, words[0] if words else "")
+                last = (kind, first_word(body[len(marker):].replace(":", " ")))
     return last
 
 
@@ -631,15 +673,22 @@ def parse_option(text: str) -> dict:
 def last_seen(state: Path | None, now: datetime) -> datetime:
     """When the user last looked: the stamp the coordinator's Stop hook writes, or a day ago without one."""
     try:
-        return jobs.utc((state / "seen").read_text().strip())
+        return jobs.utc((state / "seen").read_text(encoding="utf-8").strip())
     except (OSError, ValueError, TypeError, AttributeError):
         return now - timedelta(days=1)
+
+
+def utf8_stdio() -> None:
+    """Read and print UTF-8 whatever the machine's default is: on Windows it is the ANSI code page, and `-I` ignores
+    PYTHONUTF8. Every script run as a program calls it first."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors=stream.errors)
 
 
 def write_atomically(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    with os.fdopen(handle, "w") as out:
+    with os.fdopen(handle, "w", encoding="utf-8") as out:
         out.write(text)
     os.replace(temporary, path)
 
@@ -669,7 +718,7 @@ def main_checkout_config(config: Config, root) -> Config:
     if root is None:
         return replace(config, page=None, page_blocks=())
     try:
-        own = parse_config((root / CONFIG_FILE).read_text())
+        own = parse_config((root / CONFIG_FILE).read_text(encoding="utf-8"))
     except (OSError, BoardError):
         return replace(config, page=None, page_blocks=())
     return replace(config, page=own.page, page_blocks=own.page_blocks, id_pattern=own.id_pattern)
@@ -680,7 +729,7 @@ def checkout_paths(cwd: Path):
     cannot say, such as in a bare repository."""
     try:
         common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
-                                capture_output=True, text=True, timeout=10)
+                                capture_output=True, text=True, encoding="utf-8", timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None, None
     folder = Path(common.stdout.strip()) if common.returncode == 0 else None
@@ -701,7 +750,7 @@ def transcript_records(environ: dict, home: Path) -> list:
     if len(found) != 1:
         raise Refused(f"found {len(found)} transcripts for this session under {config / 'projects'}, not one")
     records = []
-    with open(found[0], errors="replace") as transcript:
+    with open(found[0], encoding="utf-8", errors="replace") as transcript:
         for line in transcript:
             try:
                 records.append(json.loads(line))
@@ -718,7 +767,8 @@ class Gh:
 
     def run(self, *args: str, input: str | None = None) -> str:
         try:
-            result = subprocess.run([self.executable, *args], capture_output=True, text=True, input=input)
+            result = subprocess.run([self.executable, *args], capture_output=True, text=True,
+                                    encoding="utf-8", input=input)
         except OSError as error:
             raise GhError(f"could not run {self.executable}: {error}") from None
         if result.returncode != 0:
@@ -795,7 +845,7 @@ class Board:
 
     def open_issues(self) -> list:
         return json.loads(self.gh.run("issue", "list", "--repo", self.config.repo, "--state", "open", "--limit",
-                                      LIMIT, "--json", "number,title,createdAt,blockedBy,body,url,author"))
+                                      LIMIT, "--json", "number,title,createdAt,blockedBy,body,url,author,labels"))
 
     def issue(self, number: int) -> dict:
         return json.loads(self.gh.run("issue", "view", str(number), "--repo", self.config.repo, "--json",
@@ -891,6 +941,15 @@ class Board:
     def comment(self, number: int, body: str) -> None:
         self.gh.run("issue", "comment", str(number), "--repo", self.config.repo, "--body", body)
 
+    def ensure_job_label(self) -> None:
+        """Create the repository's needs-you label where it is missing. `--force` makes a second session creating
+        it at the same moment succeed too; a label already there is left as the user coloured it."""
+        listed = json.loads(self.gh.run("label", "list", "--repo", self.config.repo, "--limit", LIMIT, "--json",
+                                        "name"))
+        if not any(label.get("name") == JOB_LABEL for label in listed):
+            self.gh.run("label", "create", JOB_LABEL, "--repo", self.config.repo, "--color", JOB_LABEL_COLOR,
+                        "--description", JOB_LABEL_TEXT, "--force")
+
     # -- the steps --
     # Each step changes things in an order whose failure leaves the safer state, and a rerun of the same step
     # finishes it. A gh failure after the first change says what was already done.
@@ -914,6 +973,11 @@ class Board:
         lines.append(f"ok: {len(issues)} open issue(s) in {self.config.repo}")
         for number, error in malformed(issues, self.config.id_pattern, self.login()):
             lines.append(f"warn: #{number}: {error}; fix it with the helper")
+        for number, move, unlabelled in unsettled_jobs(items, issues, self.config.repo, self.config.id_pattern,
+                                                        self.login()):
+            what = [f"is in {status_of(move)}, not {NEEDS_YOU}"] if move else []
+            lines.append(f"warn: job #{number} {' and '.join(what + [f'lacks the label {JOB_LABEL}'] * unlabelled)};"
+                         f" `sync` settles it")
         on_board = [item["content"]["number"] for item in items
                     if item["content"]["type"] == "Issue" and repo_of(item["content"]) == self.config.repo]
         for number in on_board[:3]:
@@ -937,15 +1001,33 @@ class Board:
             lines.append(f"ok: REST version {REST_VERSION} supported, not marked deprecated")
         return lines
 
-    def sync(self) -> list:
+    def sync(self):
         """Put every open issue of this repository that is missing from the board on it, with no Status, so in
         Triage. This replaces GitHub's auto-add, which no API can turn on (plan 0033): an issue opened outside a
-        session reaches the board the next time a session runs this. Returns the numbers added."""
+        session reaches the board the next time a session runs this. Then settle the open jobs for the user: each
+        one found in Triage or Todo moves to Needs you, and each without the label gets it (plan 0039). That
+        carries over the jobs filed before the column existed, and puts back one a hand moved. Returns (the
+        numbers added, [(job number, what was done to it)])."""
         self.refuse_while_item_added_is_on()
-        missing = missing_from_board(self.board()[1], self.open_issues(), self.config.repo)  # archived count as there
+        everything, issues = self.board()[1], self.open_issues()
+        missing = missing_from_board(everything, issues, self.config.repo)  # archived count as there
         for number in missing:
             self.add_to_board(number)
-        return missing
+        items = self.items() if missing else [item for item in everything if not item["archived"]]
+        unsettled = unsettled_jobs(items, issues, self.config.repo, self.config.id_pattern, self.login())
+        if any(unlabelled for _, _, unlabelled in unsettled):
+            self.ensure_job_label()
+        settled = []
+        for number, move, unlabelled in unsettled:
+            did = []
+            if unlabelled:
+                self.gh.run("issue", "edit", str(number), "--repo", self.config.repo, "--add-label", JOB_LABEL)
+                did.append(f"labelled {JOB_LABEL}")
+            if move is not None:
+                self.set_status(move["id"], NEEDS_YOU)
+                did.append(f"moved from {status_of(move)} to {NEEDS_YOU}")
+            settled.append((number, " and ".join(did)))
+        return missing, settled
 
     def ready(self) -> list:
         items, issues = self.items(), self.open_issues()
@@ -1054,9 +1136,10 @@ class Board:
 
     def ask(self, kind: str, title: str, options: list, recommend: str | None, summary: str | None,
             holds_up_numbers: list, note: str) -> int:
-        """File a job for the user, straight into Todo: it is the user's own work, so the Triage gate, which keeps
-        sessions from starting unqueued work, does not apply (D6). Each issue it holds up is marked as blocked by
-        it, so `ready` skips that work. Any session may file one; a worker files its own questions (D20)."""
+        """File a job for the user, straight into Needs you and labelled needs-you (plan 0039): it is the user's
+        own work, so the Triage gate, which keeps sessions from starting unqueued work, does not apply (D6). Each
+        issue it holds up is marked as blocked by it, so `ready` skips that work. Any session may file one; a
+        worker files its own questions (D20)."""
         pattern = self.config.id_pattern
         if kind == "decide":
             if summary:
@@ -1079,13 +1162,14 @@ class Board:
         closed = [n for n in holds_up_numbers if n not in open_numbers]
         if closed:
             raise Refused(f"--holds-up names {', '.join(f'#{n}' for n in closed)}, which is not an open issue")
+        self.ensure_job_label()  # before the issue: gh refuses to create one with a label the repository lacks
         number = self.created_issue(self.gh.run("issue", "create", "--repo", self.config.repo, "--title", title,
-                                                "--body", jobs.render_body(data, note)), title)
+                                                "--body", jobs.render_body(data, note), "--label", JOB_LABEL), title)
         try:
-            self.set_status(self.add_to_board(number), TODO)
+            self.set_status(self.add_to_board(number), NEEDS_YOU)
         except (GhError, KeyError, ValueError, TypeError) as error:
-            raise GhError(f"job #{number} was created, but placing it on the board failed ({error}); set it to"
-                          f" {TODO} on the board, and do not file it again") from None
+            raise GhError(f"job #{number} was created, but placing it on the board failed ({error}); run `sync`,"
+                          f" which moves it to {NEEDS_YOU}, and do not file it again") from None
         for held in holds_up_numbers:
             try:
                 self.gh.run("issue", "edit", str(held), "--repo", self.config.repo, "--add-blocked-by", str(number))
@@ -1223,6 +1307,7 @@ def parse_args(argv: list) -> argparse.Namespace:
     state = steps.add_parser("job-state")
     state.add_argument("number", type=int)
     state.add_argument("--json", action="store_true")
+    steps.add_parser("holder").add_argument("number", type=int)
     progress = steps.add_parser("progress")
     progress.add_argument("number", type=int)
     progress.add_argument("--branch", required=True)
@@ -1255,7 +1340,8 @@ def run_blocks(root: Path, command: tuple) -> list:
     """The page lines a project's page_blocks command prints, run from the main checkout's root; a line saying it
     failed, if it does."""
     try:
-        result = subprocess.run(list(command), cwd=root, capture_output=True, text=True, timeout=BLOCKS_TIMEOUT)
+        result = subprocess.run(list(command), cwd=root, capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=BLOCKS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as error:
         return [f"_The project's page blocks could not run: {error}_"]
     if result.returncode != 0:
@@ -1290,7 +1376,7 @@ def redraw(board: Board, root, state, now: datetime) -> None:
 def mark_page_stale(board: Board, root: Path, state: Path, now: datetime) -> None:
     """Keep the last page drawn, its first line saying since when it is out of date."""
     try:
-        write_page(root, state, board.config.page, jobs.mark_stale((state / "page.md").read_text(), now,
+        write_page(root, state, board.config.page, jobs.mark_stale((state / "page.md").read_text(encoding="utf-8"), now,
                                                                    "the board could not be read"))
     except OSError:
         pass
@@ -1299,7 +1385,7 @@ def mark_page_stale(board: Board, root: Path, state: Path, now: datetime) -> Non
 def restore_warnings(state, now: datetime) -> list:
     """Lines for `check`: how often the page hooks restored a hand-edited page in the last week."""
     try:
-        lines = (state / "restores.log").read_text().splitlines()
+        lines = (state / "restores.log").read_text(encoding="utf-8").splitlines()
     except (OSError, TypeError):
         return []
     week = [line for line in lines if line.split("\t")[0] >= (now - timedelta(days=7)).isoformat()]
@@ -1327,7 +1413,7 @@ def main(argv: list, gh: Gh | None = None, cwd: Path | None = None, environ: dic
     try:
         args = parse_args(argv)
         here = cwd or Path.cwd()
-        board = Board(parse_config(find_config(here).read_text()), gh or Gh())
+        board = Board(parse_config(find_config(here).read_text(encoding="utf-8")), gh or Gh())
         now = now or datetime.now(timezone.utc)
         root, state = paths if paths is not None else \
             (checkout_paths(here) if board.config.page else (None, None))
@@ -1337,10 +1423,12 @@ def main(argv: list, gh: Gh | None = None, cwd: Path | None = None, environ: dic
             for line in board.check() + (restore_warnings(state, now) if state else []):
                 print(line)
         elif args.step == "sync":
-            added = board.sync()
+            added, settled = board.sync()
             for number in added:
                 print(f"added #{number} to the board in {TRIAGE}")
-            print(f"{len(added)} issue(s) added")
+            for number, did in settled:
+                print(f"job #{number}: {did}")
+            print(f"{len(added)} issue(s) added" + (f", {len(settled)} job(s) settled" if settled else ""))
         elif args.step == "ready":
             entries = board.ready()
             if args.json:
@@ -1367,7 +1455,7 @@ def main(argv: list, gh: Gh | None = None, cwd: Path | None = None, environ: dic
         elif args.step == "ask":
             number = board.ask(args.kind, args.title, args.option, args.recommend, args.summary,
                                numbers(args.holds_up), args.note)
-            print(f"filed job #{number} in {TODO}")
+            print(f"filed job #{number} in {NEEDS_YOU}")
         elif args.step == "answer":
             chosen = board.answer(args.number, args.quote, transcript_records(environ or os.environ, Path.home()))
             print(f"answered #{args.number}: {chosen}")
@@ -1376,6 +1464,8 @@ def main(argv: list, gh: Gh | None = None, cwd: Path | None = None, environ: dic
             print(json.dumps(found) if args.json else
                   f"#{found['number']} {found['kind']}: {found['state']}"
                   + (f", answered {found['answer']}" if found["answer"] else ""))
+        elif args.step == "holder":
+            print(f"{board.config.repo}#{args.number} {board.holder(args.number) or ''}".rstrip(" "))
         elif args.step == "progress":
             board.progress(args.number, args.branch, {"goal": args.goal, "step": args.step_number, "of": args.of,
                                                       "now": args.now, "next": args.next})
@@ -1415,4 +1505,5 @@ def main(argv: list, gh: Gh | None = None, cwd: Path | None = None, environ: dic
 
 
 if __name__ == "__main__":
+    utf8_stdio()
     sys.exit(main(sys.argv[1:]))
