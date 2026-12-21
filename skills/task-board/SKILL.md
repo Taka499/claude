@@ -99,7 +99,7 @@ On 3, read the message and do not force the step another way. A step that failed
        ```
 
        The first must print `["<owner>/<repo>#N"]` alone, this repository and the claimed issue, since a keyword can name another repository's issue too; the second must print nothing.
-     - **If either fails,** fix it before asking for the merge: the description with `gh pr edit <PR> --body-file …`, a commit message by asking the user how, since rewriting a pushed commit needs their permission.
+     - **If either fails,** fix it before running `merge.py` or asking for the merge: the description with `gh pr edit <PR> --body-file …`, a commit message by asking the user how, since rewriting a pushed commit needs their permission.
 
      If the user closes the PR without merging, `release` the issue.
    - **By local merges,** in a project whose `CLAUDE.md` says so: only after the merge into the integration branch (`develop`, or `main` where that is the only branch), which the user approved, run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
