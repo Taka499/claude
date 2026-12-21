@@ -1,6 +1,6 @@
 """Keep each /codex-review round where a merge script can ask whether the review of a branch is finished.
 
-    verdict.py --repo R begin --snapshot DIR --base BASE [--bar FILE] [--job N]
+    verdict.py --repo R begin --snapshot DIR --base BASE [--bar FILE]
         step 2, just before Codex runs: register the round (R3) and write DIR/request.txt, the fixed part of its prompt
     verdict.py --repo R begin --snapshot DIR (--uncommitted [--only PATH...] | --base BASE --only PATH...) [--bar FILE]
         the same request for a review no merge relies on: the work not committed yet, or some paths; none is registered
@@ -48,8 +48,8 @@ started from where the branch leaves BASE as BASE now stands (`why_not`); every 
 BASE without conflict. It answers for the moment it runs: merge at once, and the commits it names.
 
 What a session cannot decide alone needs --job, a job on the task board that the user has answered: to leave a finding
-Codex places in security, auth or data-loss; to leave or reject one that Codex raised again after it was settled; to
-sort one that was asked; and to begin a round after one that counts and closed none of its fixes, or after ROUNDS of them.
+Codex places in security, auth or data-loss; to reject one there that Codex raised again after it was settled; and to
+sort one that was asked. No count of rounds needs the user: `begin` only says when a round closed none of its fixes.
 
 It resists honest mistakes, rounds run side by side, interrupted steps and answers off the schema. It is not
 tamper-proof against a process that rewrites the record or the snapshot on purpose, and a rewritten history (an amend,
@@ -79,7 +79,6 @@ VERDICTS = ("LGTM", "CHANGES REQUESTED", "INCOMPLETE")
 AREAS = ("security", "auth", "data-loss", "other")
 HOWS = ("fix", "leave", "reject", "ask")
 TEXTS = ("title", "evidence", "fix")
-ROUNDS = 10  # of one branch; a further one needs the user
 NUMBER = r"[1-9][0-9]{0,8}"
 NONE_COVERS = 3
 BOARD = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "task-board", "board.py")
@@ -141,7 +140,7 @@ SCHEMA = [
         base text not null,              -- the merge base of head and the branch it merges into
         follows integer references round, -- its diff starts at that round's commit; null when it starts at base
         bar text not null,
-        job integer unique               -- the user's answer that let it begin, where one was needed
+        job integer unique               -- the user's answer that let it begin, in records from before 2026-12-22
     ) strict""",
     """create table result (                -- none yet: the round is still running, or was interrupted
         round integer primary key references round,
@@ -581,27 +580,19 @@ def claim(snapshot: str) -> TextIO:
         raise Refused("this snapshot already has its request: take a fresh one for another run") from None
 
 
-def may_begin(db: sqlite3.Connection, args: argparse.Namespace, rounds: list[sqlite3.Row], found: list[dict]) -> int | None:
-    """Whether another round makes sense; the job to keep with it, where that took the user's answer."""
+def before_begin(db: sqlite3.Connection, rounds: list[sqlite3.Row], found: list[dict]) -> str:
+    """Refused while a finding is not sorted; else what the session should hear before another round, or ""."""
     unsorted = [line(item) for item in found if item["state"] == "unsorted" and item["severity"] != "UNREAD"]
     if unsorted:
         raise Refused("\n".join(["sort these first:", *unsorted]))
-    stop = f"not converged: {len(rounds)} rounds" if len(rounds) >= ROUNDS else ""
     last = next((entry for entry in reversed(rounds) if entry["recorded"] and not entry["not_held"] + entry["trouble"]), None)
-    if last and not stop:
-        asked, closed = db.execute(
-            "select count(distinct finding), count(distinct case when state <> 'NOT FIXED' then finding end)"
-            " from offered left join status using (round, finding) where round = ? and not settled", (last["id"],)).fetchone()
-        stop = f"no progress: round R{last['id']} closed none of the {asked} it was asked about" if asked and not closed else ""
-    if not stop:
-        return None
-    if args.job is None:
-        raise Refused("\n".join([stop + ". The user decides how to go on: file a job for them (task-board), and begin with"
-                                 " --job once they answered", *(line(item) for item in found if item["state"] in OPEN)]))
-    if db.execute("select 1 from round where job = ?", (args.job,)).fetchone():
-        raise Refused(f"{stop}. Job #{args.job} let an earlier round begin: each takes an answer of its own")
-    answer(args.repo, args.job)
-    return args.job
+    if last is None:
+        return ""
+    asked, closed = db.execute(
+        "select count(distinct finding), count(distinct case when state <> 'NOT FIXED' then finding end)"
+        " from offered left join status using (round, finding) where round = ? and not settled", (last["id"],)).fetchone()
+    return "" if closed or not asked else (f"note: round R{last['id']} closed none of the {asked} it was asked about. Before you"
+                                           " spend another, fix them another way, or sort them again (SKILL.md, step 6)")
 
 
 def cmd_begin(args: argparse.Namespace) -> int:
@@ -611,6 +602,7 @@ def cmd_begin(args: argparse.Namespace) -> int:
         raise Refused(f"there is no snapshot folder {snapshot}")
     only = f" -- {shlex.join(args.only)}" if args.only else ""
     where, scope, earlier, said, db = clone, WHOLE, NO_EARLIER, "a review no merge can rely on; nothing is registered", None
+    note = ""
     bar = read(args.bar) if args.bar else ""
     if args.bar and not printable(bar or ""):
         raise Refused(f"there is no bar in {args.bar}")
@@ -647,7 +639,7 @@ def cmd_begin(args: argparse.Namespace) -> int:
             follows = next((entry for entry in reversed(rounds) if entry["bar"] == bar and entry["base"] == base and entry["head"] != head
                             and not why_not(args.repo, entry, target)), None)
             found = standing(db, rounds, chain(db, follows))
-            job = may_begin(db, args, rounds, found)
+            note = before_begin(db, rounds, found)
             if follows:
                 start, scope = follows["head"], FOLLOWING.format(**dict(follows, head=follows["head"][:12]))
         # Codex is to run this in the clone, under the same settings: one that breaks it stops the round here.
@@ -660,9 +652,9 @@ def cmd_begin(args: argparse.Namespace) -> int:
         how = f"`{DIFF} {start} {head}{only}`" + ("" if only else ", the whole of it")
         request = claim(snapshot)
         if not only:
-            number = db.execute("insert into round (begun, snapshot, head, base, follows, bar, job)"
-                                " values (?, ?, ?, ?, ?, ?, ?)",
-                                (now(), snapshot, head, base, follows and follows["id"], bar, job)).lastrowid
+            number = db.execute("insert into round (begun, snapshot, head, base, follows, bar)"
+                                " values (?, ?, ?, ?, ?, ?)",
+                                (now(), snapshot, head, base, follows and follows["id"], bar)).lastrowid
             fixes = [item for item in found if item["state"] == "fix"]
             settled = [item for item in found if item["state"] in ("leave", "reject", "ask") and item["severity"] != "UNREAD"]
             db.executemany("insert into offered values (?, ?, ?, ?)",
@@ -682,6 +674,8 @@ def cmd_begin(args: argparse.Namespace) -> int:
             handle.write(text)
     if db:
         db.execute("commit")
+    if note:
+        print(note)
     print(f"began {said}")
     return 0
 
@@ -783,7 +777,7 @@ def cmd_sort(args: argparse.Namespace) -> int:
     again = db.execute(f"select 1 from offered where settled and finding = ? and round in ({marks})",
                        (args.finding, *still)).fetchone()
     needs = (f"it waits for the user's answer in job #{asked[0]}" if asked else
-             "Codex raised it again after it was settled" if again and args.how in ("leave", "reject") else
+             "Codex raised it again after it was settled" if again and found["area"] != "other" and args.how == "reject" else
              f"its area is {found['area'] or 'not given'}" if args.how == "leave" and found["area"] != "other" else "")
     if needs:
         if args.job is None or asked and args.job not in asked:
@@ -898,8 +892,7 @@ def main(argv: list[str] | None = None) -> int:
     sort.add_argument("--reason", required=True, type=said, help="fix: what reproduced it; reject: the evidence")
     sort.add_argument("--breaks", type=said, help="fix: the line of the bar it breaks, or correctness, or security")
     sort.add_argument("--issue", type=numbered("#?"), help="leave: the issue it is filed as; ask: the job for the user")
-    for step in (begin, sort):
-        step.add_argument("--job", type=numbered("#?"), help="the job whose answer by the user allows this")
+    sort.add_argument("--job", type=numbered("#?"), help="the job whose answer by the user allows this")
     which = show.add_mutually_exclusive_group(required=True)
     which.add_argument("--round", type=numbered("R"), help="print this round's answer and log")
     for step in (scope, check, which):
