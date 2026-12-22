@@ -24,7 +24,7 @@ The user, 2026-12-22, in gkms-contest-ai: "Why there are so many questions askin
   - § Continuous Learning: a capture that goes in by a pull request or a branch needs no question first; the merge confirms it. Memory files still do.
 - **`skills/harvest-session`** follows the second.
 
-**What gets looser, plainly:** a review can run any number of rounds without the user hearing of it, each one costing a Codex run, though every tenth one, and every one after a round that fixed nothing, waits for a recorded step-back; and a session can dismiss, a second time and alone, a finding that Codex holds to, outside the three areas. In a project whose sessions merge their own branches, a captured lesson can also reach that project's documents without the user having seen it.
+**What gets looser, plainly:** a review can run any number of rounds without the user hearing of it, each one costing a Codex run, though the 11th, the 21st and every tenth after, and the one after a round that counts and closed none of the fixes it was asked about, wait for a recorded step-back; and a session can dismiss, a second time and alone, a finding that Codex holds to, outside the three areas. In a project whose sessions merge their own branches, a captured lesson can also reach that project's documents without the user having seen it.
 
 ## Decision Log
 
@@ -34,7 +34,7 @@ The user, 2026-12-22, in gkms-contest-ai: "Why there are so many questions askin
 
 `~/.claude/settings.json` is untracked (ADR 0002). The first version of this plan left two of its problems to the user; on 2026-12-22 they asked for both to be fixed, and they were, in place:
 - **The deny rule `Bash(git -C * push *-f*)`** also stopped a plain push of a branch whose name holds `-f`, such as `feature/deck-finder`, and `--follow-tags`. It is now `Bash(git -C * push -f*)` and `Bash(git -C * push * -f*)`, the shape of the rules for `git push` without `-C`. Matched with shell-style globs, both still stop `-f` first or last and the bundle `-fu`; `--force` and `--force-with-lease` stay under `Bash(git -C * push *--force*)`. As before, `-uf` and a `+` refspec after `-C` are left to the auto-mode rule on force pushes.
-- **The auto-mode entry on gkms-contest-ai's merge script** named `integrate.sh <branch>` and then `--finish`, which that script no longer has (since 2026-12-21). It now names `integrate.sh --merge <branch>`, the one step that merges, pushes `develop` and closes the issue, the gate's conditions as `tools/merge_gate.py` lists them, and `tools/merge_branch.py` and `tools/publish.py` among the files a session must not change without the user's approval.
+- **The auto-mode entry on gkms-contest-ai's merge script** named `integrate.sh <branch>` and then `--finish`, which that script no longer has (since 2026-12-21). It now names `integrate.sh --merge <branch>`, the one step that merges and pushes `develop`, closing the branch's issue only with `--last --closes N`, the gate's conditions as `tools/merge_gate.py` lists them, and `tools/merge_branch.py` and `tools/publish.py` among the files a session must not change without the user's approval.
 
 ## Verification
 

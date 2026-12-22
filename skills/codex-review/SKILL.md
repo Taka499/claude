@@ -119,7 +119,7 @@ What `begin` does, once for each snapshot: for another scope, or after an interr
 
 - **It writes `request.txt`, the fixed part of the prompt:** the commands that show the change, with options for what a repository's own settings could hide; the bar; the contract of step 3; each finding sorted as a fix and not fixed yet, with its evidence, to be given a status; and each one already left or rejected, with the reason, not to be reported again.
 - **The first round reads the whole branch; a later one reads only what changed** since the last round that counts, and judges the fixes. It reads the whole branch again when the base was merged in since, or the bar changed.
-- **It refuses a round before every finding is sorted** (step 5). It also refuses one until you step back (step 6): after a round that closed none of the fixes it was asked about, and at the 11th, 21st and every tenth round after.
+- **It refuses a round before every finding is sorted** (step 5). It also refuses one until you step back (step 6): after a round that counts and closed none of the fixes it was asked about, and at the 11th, 21st and every tenth round after.
 - **With `--base` and no `--only`, it registers the round (`R3`)** in the repository's record (step 4b). From then on no merge passes until the round has a result, so a run that finds something and is interrupted before step 4b is not forgotten.
 - **It notes the repository's refs and the time,** for step 4. It comes last, so that step 4 lists only what was written while Codex ran. The clone has `--no-hardlinks` for the same reason: a hard link updates the change time of the repository's own object files, so a review beginning now would show up in step 4 of one already running.
 
