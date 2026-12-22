@@ -140,14 +140,16 @@ class Case(unittest.TestCase):
         self.git("checkout", "-q", "--detach", self.git("rev-parse", head), repo=os.path.join(snapshot, "repo"))
         return snapshot
 
-    def begin(self, *more: str, head: str = "HEAD", base: str = "develop", code: int = 0, text: str = "began round") -> str:
-        """As a session does that sorts every finding as a fix, and has stepped back where a round closed none of them."""
+    def begin(self, *more: str, head: str = "HEAD", base: str = "develop", code: int = 0, text: str = "began round",
+              back: bool = False) -> str:
+        """As a session does that sorts every finding as a fix; with `back`, one that has stepped back, as begin asks
+        after a round that closed none of them."""
         shown = self.verdict("show", f"--base={base}", f"--rev={head}").stdout
         for number, rounds in re.findall(r"^  (F\d+) \[P[12]\] .* \((R[^()]*)\): not sorted yet", shown, re.M):
             self.fix(rounds.replace(",", ""), number)
         self.write(self.temp, "went-on.txt", "the fixes are another way now")
-        return self.begin_only("--step-back", os.path.join(self.temp, "went-on.txt"), *more, head=head, base=base,
-                               code=code, text=text)
+        stepped = ("--step-back", os.path.join(self.temp, "went-on.txt")) if back else ()
+        return self.begin_only(*stepped, *more, head=head, base=base, code=code, text=text)
 
     def begin_only(self, *more: str, head: str = "HEAD", base: str = "develop", code: int = 0,
                    text: str = "began round") -> str:
@@ -172,8 +174,8 @@ class Case(unittest.TestCase):
         with open(os.path.join(snapshot, name), "w") as handle:
             handle.write(content)
 
-    def review(self, last: str | None, *how: str, head: str = "HEAD", base: str = "develop") -> str:
-        return self.finish(self.begin(head=head, base=base), last, *how)
+    def review(self, last: str | None, *how: str, head: str = "HEAD", base: str = "develop", back: bool = False) -> str:
+        return self.finish(self.begin(head=head, base=base, back=back), last, *how)
 
     def sort(self, round_: str, finding_: str, how: str, *more: str, reason: str = "seen", code: int = 0,
              text: str = "") -> None:
@@ -246,7 +248,7 @@ class WhatARoundSays(Case):
         self.review(P1)
         for number, (name, text) in enumerate(cases.items(), 2):
             with self.subTest(name):
-                self.assertIn("INCONCLUSIVE", self.review(text))
+                self.assertIn("INCONCLUSIVE", self.review(text, back=number % 10 == 1))
                 self.check(1, f"round R{number}: inconclusive")
                 unread = re.findall(r"\[UNREAD\] the answer of round (R\d+) is off its contract, so read it whole: .*: not sorted yet",
                                     self.verdict("show", "--base", "develop").stdout)
@@ -553,7 +555,7 @@ class WhatStaysOpen(Case):
         self.commit("a fix, says its message")
         self.assertIn("F1: no status, so it stays open", self.review(LGTM))
         self.check(1, "F1 [P1]")
-        self.review(message(F1="FIXED DIFFERENTLY"))
+        self.review(message(F1="FIXED DIFFERENTLY"), back=True)
         self.check(0)
 
     def test_a_fix_stays_fixed_for_the_rounds_that_follow(self):
@@ -596,7 +598,7 @@ class WhatStaysOpen(Case):
         a, b = self.begin(), self.begin()
         self.finish(a, message(F1="NOT FIXED"))
         self.finish(b, message(F1="NOT FIXED"))
-        c = self.begin()
+        c = self.begin(back=True)
         with open(os.path.join(c, "request.txt")) as handle:
             self.assertEqual(handle.read().count("F1 [P1]"), 1)
         self.finish(c, message(F1="FIXED"))
@@ -636,7 +638,7 @@ class WhatStaysOpen(Case):
         self.merge("side")
         self.review(LGTM)
         self.check(1, "F1 [P1]")
-        self.review(message(F1="FIXED"))
+        self.review(message(F1="FIXED"), back=True)
         self.check(0)
 
     def test_another_branch_keeps_its_own(self):
@@ -674,7 +676,7 @@ class WhatStaysOpen(Case):
         """Codex round 7: a title alone does not say where else the mistake is."""
         self.review(message(dict(finding("P1", "one"), evidence="a.py:3\nand b.py:9", fix="guard both")))
         self.review(message(F1="NOT FIXED"))
-        self.review(message(F1="FIXED"))
+        self.review(message(F1="FIXED"), back=True)
         with open(os.path.join(self.begin(), "request.txt")) as handle:
             self.assertIn("F1 [P1] one\n  evidence (R1): a.py:3 and b.py:9\n  fix proposed: guard both\n"
                           "  NOT FIXED, said R2: F1 is NOT FIXED\n", handle.read())
@@ -923,7 +925,7 @@ class Rejections(Case):
             self.reject(rounds, "F1", code=1, text="F1 was raised by R1, R2: read what each says of it")
         self.reject("R1 R2", "F1", "reason for both")
         self.check(0, "F1 [P1] a bug (R1, R2): rejected, reason for both")
-        self.review(LGTM)
+        self.review(LGTM, back=True)
         self.check(0)
         self.review(P1)
         self.check(1, "F2 [P1] a bug (R4): open")
@@ -943,7 +945,7 @@ class Rejections(Case):
         self.reject("R1 R3", "F1")
         self.finish(a, message(F1="NOT FIXED"))
         self.check(1, "F1 [P1] a bug (R2): open")
-        asked = self.begin()
+        asked = self.begin(back=True)
         with open(os.path.join(asked, "request.txt")) as handle:
             self.assertEqual(re.findall("NOT FIXED, said (R[0-9])", handle.read()), ["R2"])
         self.finish(asked, LGTM)
