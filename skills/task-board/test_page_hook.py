@@ -124,6 +124,33 @@ class Hooks(unittest.TestCase):
             self.assertEqual(seen(), f"2026-11-01T{latest}:00:00+00:00")
         self.assertEqual(calls, [])
 
+    def test_stop_stamps_from_a_worktree_whose_branch_has_no_page_or_no_board(self):
+        """The main checkout's settings decide: a branch from before the page, or the board, still stamps."""
+        seen = lambda: page_hook.board.last_seen(self.state, NOW).isoformat()
+        no_page, no_board = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        (no_page / ".task-board.json").write_text(json.dumps({"owner": "o", "project": 1, "repo": "o/r"}))
+        calls = []
+        for name, worktree, hour in (("d", no_page, "05"), ("e", no_board, "06")):
+            transcript = self.root / f"{name}.jsonl"
+            transcript.write_text(json.dumps({"type": "user", "timestamp": f"2026-11-01T{hour}:00:00Z",
+                                              "origin": {"kind": "human"}, "message": {"content": "go on"}}) + "\n")
+            self.run_hook("stop", {"transcript_path": str(transcript), "cwd": str(worktree)}, cwd=worktree,
+                          run=lambda *a, **k: calls.append(a))
+            self.assertEqual(seen(), f"2026-11-01T{hour}:00:00+00:00")
+        self.assertEqual(calls, [])
+        (self.root / ".task-board.json").write_text(json.dumps({"owner": "o", "project": 1, "repo": "o/r"}))
+        self.assertEqual(self.run_hook("session-start", cwd=no_board), "")  # the main checkout names no page
+
+    def test_a_brief_does_not_count_as_the_user_having_looked(self):
+        transcript = self.root / "f.jsonl"
+        transcript.write_text("\n".join(json.dumps(r) for r in (
+            {"type": "user", "timestamp": "2026-11-01T07:00:00Z", "origin": {"kind": "human"},
+             "message": {"content": "#9 A"}},
+            {"type": "user", "timestamp": "2026-11-01T08:00:00Z", "origin": {"kind": "human"},
+             "message": {"content": "BRIEF feature/x: go"}})) + "\n")
+        self.run_hook("stop", {"transcript_path": str(transcript), "cwd": str(self.root)})
+        self.assertEqual(page_hook.board.last_seen(self.state, NOW).isoformat(), "2026-11-01T07:00:00+00:00")
+
     def test_bad_input_and_a_missing_transcript_still_exit_zero(self):
         self.assertEqual(page_hook.main(["restore"], "not json", cwd=self.root, now=NOW,
                                         paths=(self.root, self.state)), 0)

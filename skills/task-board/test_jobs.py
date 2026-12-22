@@ -121,13 +121,20 @@ class Answers(unittest.TestCase):
                   "attachment": {"type": "queued_command", "prompt": "#315 approve", "origin": {"kind": "human"}}}
         queued_peer = {"type": "attachment", "timestamp": "2026-11-01T00:06:00Z",
                        "attachment": {"type": "queued_command", "prompt": "#315 approve", "origin": {"kind": "peer"}}}
+        queued_brief = {"type": "attachment", "timestamp": "2026-11-01T00:09:00Z",
+                        "attachment": {"type": "queued_command", "prompt": "BRIEF feature/y: #318 A",
+                                       "origin": {"kind": "human"}}}
+        queued_spaced = {"type": "attachment", "timestamp": "2026-11-01T00:10:00Z",
+                         "attachment": {"type": "queued_command", "prompt": " BRIEF notes: #319 A",
+                                        "origin": {"kind": "human"}}}
         blocks = dict(human("", 7), message={"content": [{"type": "text", "text": "#316 done"}]})
         records = [human("#312 A", 1), human("#312 B", 2, kind="peer"), human("BRIEF feature/x: #312 B", 3), queued,
                    human(" BRIEF notes: #317 A", 8),
-                   queued_peer, blocks,
+                   queued_peer, blocks, queued_brief, queued_spaced,
                    {"type": "user", "timestamp": "not a time", "origin": {"kind": "human"},
                     "message": {"content": "x"}}]
-        self.assertEqual([text for _, text in jobs.human_messages(records)], ["#312 A", "#315 approve", " BRIEF notes: #317 A", "#316 done"])
+        self.assertEqual([text for _, text in jobs.human_messages(records)],
+                         ["#312 A", "#315 approve", " BRIEF notes: #317 A", "#316 done", " BRIEF notes: #319 A"])
 
     def test_a_typed_answer_after_filing_is_accepted(self):
         messages = jobs.human_messages([human("ok, #312 a, and #315 approve", 10)])

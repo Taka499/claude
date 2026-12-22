@@ -38,14 +38,20 @@ TOLD = ("{page} is drawn by the task-board helper from the board, and was just c
 
 def locate(cwd: Path, paths=None):
     """(the page, the .git/task-board folder, the main checkout's root) for the project at `cwd`; None when it
-    names no page or git cannot name its main checkout."""
+    names no page or git cannot name its main checkout. The main checkout's settings decide, so a worktree whose
+    branch has no .task-board.json, or one naming no page, still finds the page."""
     try:
         config = board.parse_config(board.find_config(cwd).read_text(encoding="utf-8"))
     except (board.BoardError, OSError):
-        return None
-    if not config.page:
-        return None
+        config = None
     root, state = paths if paths is not None else board.checkout_paths(cwd)
+    if config is None and root is not None:
+        try:
+            config = board.parse_config((root / board.CONFIG_FILE).read_text(encoding="utf-8"))
+        except (board.BoardError, OSError):
+            return None
+    if config is None:
+        return None
     config = board.main_checkout_config(config, root)
     if root is None or not config.page:
         return None
