@@ -119,7 +119,7 @@ What `begin` does, once for each snapshot: for another scope, or after an interr
 
 - **It writes `request.txt`, the fixed part of the prompt:** the commands that show the change, with options for what a repository's own settings could hide; the bar; the contract of step 3; each finding sorted as a fix and not fixed yet, with its evidence, to be given a status; and each one already left or rejected, with the reason, not to be reported again.
 - **The first round reads the whole branch; a later one reads only what changed** since the last round that counts, and judges the fixes. It reads the whole branch again when the base was merged in since, or the bar changed.
-- **It refuses a round that should not start:** one before every finding is sorted (step 5), one after a round that counts and closed none of its fixes, and an eleventh. For the last two the user decides (step 6).
+- **It refuses a round before every finding is sorted** (step 5). It also refuses one until you step back (step 6): after a round that counts and closed none of the fixes it was asked about, and at the 11th, 21st and every tenth round after.
 - **With `--base` and no `--only`, it registers the round (`R3`)** in the repository's record (step 4b). From then on no merge passes until the round has a result, so a run that finds something and is interrupted before step 4b is not forgotten.
 - **It notes the repository's refs and the time,** for step 4. It comes last, so that step 4 lists only what was written while Codex ran. The clone has `--no-hardlinks` for the same reason: a hard link updates the change time of the repository's own object files, so a review beginning now would show up in step 4 of one already running.
 
@@ -278,7 +278,7 @@ python3 -I ~/.claude/skills/codex-review/verdict.py --repo <repository> sort --f
 
 - **`--reason`** is what reproduced it, for a fix; why it can wait, or the question, for the others. The next round shows Codex the reasons of what is left or rejected.
 - **`--round`** once for each round that raised it, as `show --base <base>` prints them, once you have read what each says. If one was recorded meanwhile, the step refuses and names it.
-- **You cannot settle these alone:** leaving one Codex places in security, auth or data-loss; leaving or rejecting one Codex raised again after it was settled; and one you asked about. They take `--job <N>`, a job the user has answered. Never sort a finding as something else to get round this.
+- **You cannot settle these alone:** leaving a finding Codex places in security, auth or data-loss; rejecting one there that Codex raised again after it was settled; and one you asked about. They take `--job <N>`, a job the user has answered. Never sort a finding as something else to get round this. Any other finding is yours to settle, also when Codex raises it again: say in the reason what you checked this time.
 
 Sorting your own work tempts you to leave too much. A finding you immediately want to dismiss deserves the closest look.
 
@@ -294,7 +294,17 @@ Read the diff yourself as well. The record holds Codex's findings only. One you 
 
 **Something was fixed:** commit it, documents included, then take a fresh snapshot and run steps 2 to 4b again. `check` passes only on a commit a round has read, so any commit after the last round needs one. The exception, which `check` verifies itself, is a merge of the base branch that git completes on its own. When the user reviews the merge and nothing relies on `check`, a change of comments or naming needs no round: say what came after the last one.
 
-**When `begin` says it makes no progress or has not converged, stop.** File a job for the user with what is still open, what was tried, and what you recommend. `begin --job <N>` takes their answer, one round for each.
+**When `begin` asks you to step back,** the review may be in a rabbit hole: the last round closed none of its fixes, or ten more rounds have gone by. Another round of the same will not change that. Stop and reassess before you spend one:
+- **Read** what Codex said of each finding still open, and look at the rounds behind it: are they closing findings, or finding the same ones in new places?
+- **Decide** one of these:
+  - **go on as before,** where the rounds are converging and what is left is small;
+  - **change the approach:** fix the class instead of the site, or rethink the change;
+  - **sort a finding again:** rejected with evidence, or left with an issue;
+  - **ask the user,** sorting the finding as `ask`, where it turns on something only they can settle;
+  - **stop,** leaving the pull request to the user with what is open.
+- **Write** the decision and its reasons to a file, and begin with `--step-back <file>`. It is kept with the round, and `show` prints it.
+
+The step-back is yours: no number of rounds needs the user by itself (gkms-contest-ai, 2026-12-22: seven questions in eight days about a stuck or long review were each answered "go on").
 
 ### 7. Run the repo's own gates, then report
 

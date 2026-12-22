@@ -81,7 +81,6 @@ class Case(unittest.TestCase):
         self.env = dict(ENV, PATH=os.path.join(self.temp, "skills", "bin") + os.pathsep + ENV["PATH"])
         self.bar = os.path.join(self.temp, "bar.txt")
         self.write(self.temp, "bar.txt", THE_BAR)
-        self.went_on = 500
         self.jobs()
         self.fresh_repo()
 
@@ -141,13 +140,16 @@ class Case(unittest.TestCase):
         self.git("checkout", "-q", "--detach", self.git("rev-parse", head), repo=os.path.join(snapshot, "repo"))
         return snapshot
 
-    def begin(self, *more: str, head: str = "HEAD", base: str = "develop", code: int = 0, text: str = "began round") -> str:
-        """As a session does that sorts every finding as a fix, and has the user's word to go on when it is stuck."""
+    def begin(self, *more: str, head: str = "HEAD", base: str = "develop", code: int = 0, text: str = "began round",
+              back: bool = False) -> str:
+        """As a session does that sorts every finding as a fix; with `back`, one that has stepped back, as begin asks
+        after a round that closed none of them."""
         shown = self.verdict("show", f"--base={base}", f"--rev={head}").stdout
         for number, rounds in re.findall(r"^  (F\d+) \[P[12]\] .* \((R[^()]*)\): not sorted yet", shown, re.M):
             self.fix(rounds.replace(",", ""), number)
-        self.went_on += 1
-        return self.begin_only("--job", str(self.went_on), *more, head=head, base=base, code=code, text=text)
+        self.write(self.temp, "went-on.txt", "the fixes are another way now")
+        stepped = ("--step-back", os.path.join(self.temp, "went-on.txt")) if back else ()
+        return self.begin_only(*stepped, *more, head=head, base=base, code=code, text=text)
 
     def begin_only(self, *more: str, head: str = "HEAD", base: str = "develop", code: int = 0,
                    text: str = "began round") -> str:
@@ -172,8 +174,8 @@ class Case(unittest.TestCase):
         with open(os.path.join(snapshot, name), "w") as handle:
             handle.write(content)
 
-    def review(self, last: str | None, *how: str, head: str = "HEAD", base: str = "develop") -> str:
-        return self.finish(self.begin(head=head, base=base), last, *how)
+    def review(self, last: str | None, *how: str, head: str = "HEAD", base: str = "develop", back: bool = False) -> str:
+        return self.finish(self.begin(head=head, base=base, back=back), last, *how)
 
     def sort(self, round_: str, finding_: str, how: str, *more: str, reason: str = "seen", code: int = 0,
              text: str = "") -> None:
@@ -246,7 +248,7 @@ class WhatARoundSays(Case):
         self.review(P1)
         for number, (name, text) in enumerate(cases.items(), 2):
             with self.subTest(name):
-                self.assertIn("INCONCLUSIVE", self.review(text))
+                self.assertIn("INCONCLUSIVE", self.review(text, back=number % 10 == 1))
                 self.check(1, f"round R{number}: inconclusive")
                 unread = re.findall(r"\[UNREAD\] the answer of round (R\d+) is off its contract, so read it whole: .*: not sorted yet",
                                     self.verdict("show", "--base", "develop").stdout)
@@ -553,7 +555,7 @@ class WhatStaysOpen(Case):
         self.commit("a fix, says its message")
         self.assertIn("F1: no status, so it stays open", self.review(LGTM))
         self.check(1, "F1 [P1]")
-        self.review(message(F1="FIXED DIFFERENTLY"))
+        self.review(message(F1="FIXED DIFFERENTLY"), back=True)
         self.check(0)
 
     def test_a_fix_stays_fixed_for_the_rounds_that_follow(self):
@@ -596,7 +598,7 @@ class WhatStaysOpen(Case):
         a, b = self.begin(), self.begin()
         self.finish(a, message(F1="NOT FIXED"))
         self.finish(b, message(F1="NOT FIXED"))
-        c = self.begin()
+        c = self.begin(back=True)
         with open(os.path.join(c, "request.txt")) as handle:
             self.assertEqual(handle.read().count("F1 [P1]"), 1)
         self.finish(c, message(F1="FIXED"))
@@ -636,7 +638,7 @@ class WhatStaysOpen(Case):
         self.merge("side")
         self.review(LGTM)
         self.check(1, "F1 [P1]")
-        self.review(message(F1="FIXED"))
+        self.review(message(F1="FIXED"), back=True)
         self.check(0)
 
     def test_another_branch_keeps_its_own(self):
@@ -674,7 +676,7 @@ class WhatStaysOpen(Case):
         """Codex round 7: a title alone does not say where else the mistake is."""
         self.review(message(dict(finding("P1", "one"), evidence="a.py:3\nand b.py:9", fix="guard both")))
         self.review(message(F1="NOT FIXED"))
-        self.review(message(F1="FIXED"))
+        self.review(message(F1="FIXED"), back=True)
         with open(os.path.join(self.begin(), "request.txt")) as handle:
             self.assertIn("F1 [P1] one\n  evidence (R1): a.py:3 and b.py:9\n  fix proposed: guard both\n"
                           "  NOT FIXED, said R2: F1 is NOT FIXED\n", handle.read())
@@ -923,7 +925,7 @@ class Rejections(Case):
             self.reject(rounds, "F1", code=1, text="F1 was raised by R1, R2: read what each says of it")
         self.reject("R1 R2", "F1", "reason for both")
         self.check(0, "F1 [P1] a bug (R1, R2): rejected, reason for both")
-        self.review(LGTM)
+        self.review(LGTM, back=True)
         self.check(0)
         self.review(P1)
         self.check(1, "F2 [P1] a bug (R4): open")
@@ -943,7 +945,7 @@ class Rejections(Case):
         self.reject("R1 R3", "F1")
         self.finish(a, message(F1="NOT FIXED"))
         self.check(1, "F1 [P1] a bug (R2): open")
-        asked = self.begin()
+        asked = self.begin(back=True)
         with open(os.path.join(asked, "request.txt")) as handle:
             self.assertEqual(re.findall("NOT FIXED, said (R[0-9])", handle.read()), ["R2"])
         self.finish(asked, LGTM)
@@ -1048,9 +1050,21 @@ class Sorting(Case):
         self.sort("R1", "F1", "leave", "--issue", "901", code=1, text="issue #901: no issue 901")
         self.sort("R1", "F1", "ask", "--issue", "12", code=1, text="#12: is not a job")
 
-    def test_a_settled_finding_raised_again_is_not_settled_alone(self):
+    def test_a_settled_finding_raised_again_can_be_settled_again(self):
+        self.review(P1)
+        self.reject("R1", "F1", "line 9 guards it")
+        self.commit("more")
+        self.finish(self.begin(), message(F1="NOT FIXED"))
+        self.check(1, "F1 [P1] a bug (R2): not sorted yet")
+        self.reject("R2", "F1", "line 9 still guards it")
+        self.commit("more")
+        self.finish(self.begin(), message(F1="NOT FIXED"))
+        self.sort("R3", "F1", "leave", "--issue", "12")
+        self.check(0)
+
+    def test_a_settled_security_finding_raised_again_is_not_settled_alone(self):
         self.jobs(j7="A")
-        self.review(message(finding("P1", "wrong"), finding("P2", "later")))
+        self.review(message(finding("P1", "wrong", "security"), finding("P2", "later")))
         self.reject("R1", "F1", "line 9 guards it")
         self.sort("R1", "F2", "leave", "--issue", "12")
         self.commit("more")
@@ -1061,7 +1075,7 @@ class Sorting(Case):
         self.finish(asked, message(F1="NOT FIXED", F2="FIXED"))
         self.check(1, "F1 [P1] wrong (R2): not sorted yet")
         self.reject("R2", "F1", code=1, text="raised it again after it was settled, so this takes the user's answer")
-        self.sort("R2", "F1", "leave", "--issue", "12", code=1, text="raised it again")
+        self.sort("R2", "F1", "leave", "--issue", "12", code=1, text="its area is security")
         self.fix("R2")
         self.sort("R2", "F1", "reject", "--job", "7")
         self.check(0, "F2 [P2] later (R1): left")
@@ -1158,22 +1172,51 @@ class Following(Case):
 class WhereItStops(Case):
 
     def test_a_round_that_closed_none_of_its_fixes(self):
-        self.jobs(j7="A", j8=None, j9="B")
         self.review(message(finding("P1", "one"), finding("P1", "two")))
         self.commit("a fix")
         self.review(message(F1="FIXED", F2="NOT FIXED"))
         self.fix("R1 R2", "F2")
         self.commit("another")
         self.finish(self.begin_only(), LGTM)
+        self.check(1, "F2 [P1] two (R1, R2): to fix")
         self.commit("and another")
-        for more, text in (((), "no progress: round R3 closed none of the 1 it was asked about"),
-                           ((), "F2 [P1] two (R1, R2): to fix"), (("--job", "8"), "has not answered it")):
-            self.begin_only(*more, code=1, text=text)
-        self.finish(self.begin_only("--job", "7"), LGTM)
-        self.commit("still another")
-        self.begin_only("--job", "7", code=1, text="Job #7 let an earlier round begin")
-        self.finish(self.begin_only("--job", "9"), message(F2="FIXED"))
+        refused = self.verdict("begin", "--snapshot", self.clone(), "--base", "develop").stderr
+        for text in ("step back before another round: round R3 closed none of the 1 it was asked about",
+                     "--step-back FILE", "F2 [P1] two (R1, R2): to fix"):
+            self.assertIn(text, refused)
+        self.assertNotIn("R4", self.verdict("show", "--base", "develop").stdout)
+        back = self.step_back("the call site was patched three times: the parser is fixed instead")
+        self.finish(self.begin_only("--step-back", back, text="fixes asked about: 1; stepped back"), message(F2="FIXED"))
+        self.state("R4 ")
+        self.state("  stepped back (round R3 closed none of the 1 it was asked about): the call site was patched three"
+                   " times: the parser is fixed instead")
         self.check(0)
+
+    def step_back(self, text: str) -> str:
+        self.write(self.temp, "back.txt", text)
+        return os.path.join(self.temp, "back.txt")
+
+    def test_a_step_back_needs_its_decision_and_a_registered_round(self):
+        self.review(LGTM)
+        self.commit("more")
+        self.begin_only("--step-back", self.step_back(" \n"), code=1, text="there is no decision in")
+        self.begin_only("--step-back", os.path.join(self.temp, "none.txt"), code=1, text="there is no decision in")
+        self.expect(1, "--step-back goes with a round that is registered", "begin", "--snapshot", self.clone(),
+                    "--uncommitted", "--step-back", self.step_back("going on"))
+        self.finish(self.begin_only("--step-back", self.step_back("going on"), text="stepped back"), LGTM)
+        self.state("  stepped back (unasked): going on")
+        for change in ("delete from step_back", "update step_back set decided = 'x'"):
+            with self.subTest(change), self.assertRaisesRegex(sqlite3.Error, "only grows"):
+                self.database().execute(change)
+
+    def test_a_record_from_before_step_backs_gets_them_at_its_next_write(self):
+        self.review(LGTM)
+        self.database().execute("drop table step_back")
+        self.state("R1 ")
+        self.check(0)
+        self.commit("more")
+        self.finish(self.begin_only("--step-back", self.step_back("going on"), text="stepped back"), LGTM)
+        self.state("  stepped back (unasked): going on")
 
     def test_what_is_not_being_stuck(self):
         """A round told only of settled findings closes none of them, and one that does not count judged nothing."""
@@ -1186,17 +1229,20 @@ class WhereItStops(Case):
         self.commit("the fix")
         self.finish(self.begin_only(), LGTM, "--not-held", "x")
         self.commit("more")
-        self.begin_only(text="(what changed since R2); fixes asked about: 1")
+        self.assertNotIn("stepped back", self.expect(0, "(what changed since R2); fixes asked about: 1", "begin",
+                                                     "--snapshot", self.clone(), "--base", "develop", "--bar", self.bar))
 
-    def test_the_hard_bound(self):
-        self.jobs(j7="A")
-        for _ in range(10):
+    def test_every_tenth_round_steps_back_and_none_needs_the_user(self):
+        for count in range(1, 22):
             self.commit("more")
-            self.finish(self.begin_only(), LGTM)
+            if count in (11, 21):
+                self.begin_only(code=1, text=f"step back before another round: {count - 1} rounds of this branch have begun")
+                self.finish(self.begin_only("--step-back", self.step_back(f"round {count}: each found less")), LGTM)
+            else:
+                self.finish(self.begin_only(), LGTM)
+        self.state("  stepped back (10 rounds of this branch have begun): round 11: each found less")
+        self.state("  stepped back (20 rounds of this branch have begun): round 21: each found less")
         self.check(0)
-        self.commit("more")
-        self.begin_only(code=1, text="not converged: 10 rounds. The user decides")
-        self.begin_only("--job", "7")
 
 
 class TheRecord(Case):

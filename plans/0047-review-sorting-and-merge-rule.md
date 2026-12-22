@@ -1,5 +1,7 @@
 # Plan: reviews that end — sort findings before fixing, then merge on `check`
 
+> Superseded in part by `plans/0058-ask-less.md` (2026-12-22): the ten-round limit, the stop after a round that closed no fix, and `begin --job` are gone.
+
 Issue #79; plan 0044 step 3. 2026-12-14. Built on plan 0046's record.
 
 ## Why

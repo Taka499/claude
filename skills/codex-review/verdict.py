@@ -1,7 +1,8 @@
 """Keep each /codex-review round where a merge script can ask whether the review of a branch is finished.
 
-    verdict.py --repo R begin --snapshot DIR --base BASE [--bar FILE] [--job N]
-        step 2, just before Codex runs: register the round (R3) and write DIR/request.txt, the fixed part of its prompt
+    verdict.py --repo R begin --snapshot DIR --base BASE [--bar FILE] [--step-back FILE]
+        step 2, just before Codex runs: register the round (R3) and write DIR/request.txt, the fixed part of its prompt;
+        where it asks the session to step back first (below), FILE holds what the session decided and why
     verdict.py --repo R begin --snapshot DIR (--uncommitted [--only PATH...] | --base BASE --only PATH...) [--bar FILE]
         the same request for a review no merge relies on: the work not committed yet, or some paths; none is registered
     verdict.py --repo R record --snapshot DIR (--held [--moved-ref REF]... | --not-held WHY) [--no-answer]
@@ -48,8 +49,11 @@ started from where the branch leaves BASE as BASE now stands (`why_not`); every 
 BASE without conflict. It answers for the moment it runs: merge at once, and the commits it names.
 
 What a session cannot decide alone needs --job, a job on the task board that the user has answered: to leave a finding
-Codex places in security, auth or data-loss; to leave or reject one that Codex raised again after it was settled; to
-sort one that was asked; and to begin a round after one that counts and closed none of its fixes, or after ROUNDS of them.
+Codex places in security, auth or data-loss; to reject one there that Codex raised again after it was settled; and to
+sort one that was asked. No count of rounds needs the user. A review that may be in a rabbit hole needs the session to
+step back instead: `begin` refuses the round after one that closed none of its fixes, and every EVERY-th round of a
+branch after the first (the 11th, the 21st, ...), until it is given --step-back with the session's decision. The
+decision is kept with the round, and `show` prints it.
 
 It resists honest mistakes, rounds run side by side, interrupted steps and answers off the schema. It is not
 tamper-proof against a process that rewrites the record or the snapshot on purpose, and a rewritten history (an amend,
@@ -79,9 +83,9 @@ VERDICTS = ("LGTM", "CHANGES REQUESTED", "INCOMPLETE")
 AREAS = ("security", "auth", "data-loss", "other")
 HOWS = ("fix", "leave", "reject", "ask")
 TEXTS = ("title", "evidence", "fix")
-ROUNDS = 10  # of one branch; a further one needs the user
 NUMBER = r"[1-9][0-9]{0,8}"
 NONE_COVERS = 3
+EVERY = 10  # rounds of one branch; the next one waits for the session to step back
 BOARD = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "task-board", "board.py")
 
 REQUEST = """\
@@ -141,7 +145,7 @@ SCHEMA = [
         base text not null,              -- the merge base of head and the branch it merges into
         follows integer references round, -- its diff starts at that round's commit; null when it starts at base
         bar text not null,
-        job integer unique               -- the user's answer that let it begin, where one was needed
+        job integer unique               -- the user's answer that let it begin, in records from before 2026-12-22
     ) strict""",
     """create table result (                -- none yet: the round is still running, or was interrupted
         round integer primary key references round,
@@ -196,6 +200,20 @@ SCHEMA = [
       for table in TABLES for verb in ("update", "delete")),
     "pragma user_version = 1",
 ]
+# Added to version 1 since it began; an older record gets them at its next write.
+ADDED = [
+    """create table if not exists step_back (  -- what the session decided where begin asked it to step back
+        round integer primary key references round,
+        why text not null,               -- what begin named; empty when the session stepped back unasked
+        decided text not null check (trim(decided) <> '')
+    ) strict""",
+    *(f"""create trigger if not exists step_back_{verb} before {verb} on step_back
+        begin select raise(abort, 'the review record only grows'); end""" for verb in ("update", "delete")),
+]
+STEP_BACK = ("Read what Codex said of each finding below, and whether the rounds are converging. Then decide: go on as"
+             " before, change the approach (fix the class, not the site), sort a finding again (rejected with evidence, left"
+             " with an issue, or asked of the user), or stop. Write the decision and its reasons to a file, and begin again"
+             " with --step-back FILE (SKILL.md, step 6).")
 # Every raise by a round in `here`, how it is sorted, and whether a round in `behind` that was asked marked it fixed.
 STANDING = """
     select finding.id, finding.severity, finding.area, finding.title, raised.round, sorted.how, sorted.reason,
@@ -301,6 +319,8 @@ def open_record(repo: str, write: bool = False) -> sqlite3.Connection | None:
         if db.execute("pragma user_version").fetchone()[0] == 0:
             for statement in SCHEMA:
                 db.execute(statement)
+        for statement in ADDED:
+            db.execute(statement)
     else:
         db.execute("begin")  # every read of the step sees one state of the record
     version = db.execute("pragma user_version").fetchone()[0]
@@ -581,27 +601,19 @@ def claim(snapshot: str) -> TextIO:
         raise Refused("this snapshot already has its request: take a fresh one for another run") from None
 
 
-def may_begin(db: sqlite3.Connection, args: argparse.Namespace, rounds: list[sqlite3.Row], found: list[dict]) -> int | None:
-    """Whether another round makes sense; the job to keep with it, where that took the user's answer."""
+def before_begin(db: sqlite3.Connection, rounds: list[sqlite3.Row], found: list[dict]) -> list[str]:
+    """Refused while a finding is not sorted; else why the session should step back before another round, if it should."""
     unsorted = [line(item) for item in found if item["state"] == "unsorted" and item["severity"] != "UNREAD"]
     if unsorted:
         raise Refused("\n".join(["sort these first:", *unsorted]))
-    stop = f"not converged: {len(rounds)} rounds" if len(rounds) >= ROUNDS else ""
+    why = [f"{len(rounds)} rounds of this branch have begun"] if rounds and len(rounds) % EVERY == 0 else []
     last = next((entry for entry in reversed(rounds) if entry["recorded"] and not entry["not_held"] + entry["trouble"]), None)
-    if last and not stop:
+    if last is not None:
         asked, closed = db.execute(
             "select count(distinct finding), count(distinct case when state <> 'NOT FIXED' then finding end)"
             " from offered left join status using (round, finding) where round = ? and not settled", (last["id"],)).fetchone()
-        stop = f"no progress: round R{last['id']} closed none of the {asked} it was asked about" if asked and not closed else ""
-    if not stop:
-        return None
-    if args.job is None:
-        raise Refused("\n".join([stop + ". The user decides how to go on: file a job for them (task-board), and begin with"
-                                 " --job once they answered", *(line(item) for item in found if item["state"] in OPEN)]))
-    if db.execute("select 1 from round where job = ?", (args.job,)).fetchone():
-        raise Refused(f"{stop}. Job #{args.job} let an earlier round begin: each takes an answer of its own")
-    answer(args.repo, args.job)
-    return args.job
+        why += [f"round R{last['id']} closed none of the {asked} it was asked about"] if asked and not closed else []
+    return why
 
 
 def cmd_begin(args: argparse.Namespace) -> int:
@@ -614,6 +626,11 @@ def cmd_begin(args: argparse.Namespace) -> int:
     bar = read(args.bar) if args.bar else ""
     if args.bar and not printable(bar or ""):
         raise Refused(f"there is no bar in {args.bar}")
+    decided = read(args.step_back) if args.step_back else ""
+    if args.step_back and not printable(decided or ""):
+        raise Refused(f"there is no decision in {args.step_back}")
+    if args.step_back and (args.uncommitted or args.only):
+        raise Refused("--step-back goes with a round that is registered: --base, without --only")
     if args.uncommitted:
         if os.path.isdir(clone):
             how = f"`{DIFF} HEAD{only}`, and these untracked files, as JSON strings: {copied(args.repo, snapshot, args.only) or 'none'}"
@@ -647,7 +664,10 @@ def cmd_begin(args: argparse.Namespace) -> int:
             follows = next((entry for entry in reversed(rounds) if entry["bar"] == bar and entry["base"] == base and entry["head"] != head
                             and not why_not(args.repo, entry, target)), None)
             found = standing(db, rounds, chain(db, follows))
-            job = may_begin(db, args, rounds, found)
+            why = before_begin(db, rounds, found)
+            if why and not decided:
+                raise Refused("\n".join([f"step back before another round: {'; '.join(why)}. {STEP_BACK}",
+                                         *(line(item) for item in found if item["state"] in OPEN)]))
             if follows:
                 start, scope = follows["head"], FOLLOWING.format(**dict(follows, head=follows["head"][:12]))
         # Codex is to run this in the clone, under the same settings: one that breaks it stops the round here.
@@ -660,9 +680,11 @@ def cmd_begin(args: argparse.Namespace) -> int:
         how = f"`{DIFF} {start} {head}{only}`" + ("" if only else ", the whole of it")
         request = claim(snapshot)
         if not only:
-            number = db.execute("insert into round (begun, snapshot, head, base, follows, bar, job)"
-                                " values (?, ?, ?, ?, ?, ?, ?)",
-                                (now(), snapshot, head, base, follows and follows["id"], bar, job)).lastrowid
+            number = db.execute("insert into round (begun, snapshot, head, base, follows, bar)"
+                                " values (?, ?, ?, ?, ?, ?)",
+                                (now(), snapshot, head, base, follows and follows["id"], bar)).lastrowid
+            if decided:
+                db.execute("insert into step_back values (?, ?, ?)", (number, "; ".join(why), decided.strip()))
             fixes = [item for item in found if item["state"] == "fix"]
             settled = [item for item in found if item["state"] in ("leave", "reject", "ask") and item["severity"] != "UNREAD"]
             db.executemany("insert into offered values (?, ?, ?, ?)",
@@ -673,7 +695,7 @@ def cmd_begin(args: argparse.Namespace) -> int:
             earlier = "\n\n".join(parts) or NO_EARLIER
             said = (f"round R{number} on {head[:12]}, from {start[:12]}"
                     f" ({'what changed since R' + str(follows['id']) if follows else 'the whole branch'});"
-                    f" fixes asked about: {len(fixes)}")
+                    f" fixes asked about: {len(fixes)}{'; stepped back' if decided else ''}")
     with request:
         request.write(REQUEST.format(where=where, how=how, scope=scope, earlier=earlier,
                                      bar=BAR.format(bar=bar.strip()) if bar else ""))
@@ -783,7 +805,7 @@ def cmd_sort(args: argparse.Namespace) -> int:
     again = db.execute(f"select 1 from offered where settled and finding = ? and round in ({marks})",
                        (args.finding, *still)).fetchone()
     needs = (f"it waits for the user's answer in job #{asked[0]}" if asked else
-             "Codex raised it again after it was settled" if again and args.how in ("leave", "reject") else
+             "Codex raised it again after it was settled" if again and found["area"] != "other" and args.how == "reject" else
              f"its area is {found['area'] or 'not given'}" if args.how == "leave" and found["area"] != "other" else "")
     if needs:
         if args.job is None or asked and args.job not in asked:
@@ -838,10 +860,15 @@ def cmd_show(args: argparse.Namespace) -> int:
         return 0
     base, rev = commit(args.repo, args.base), commit(args.repo, args.rev)
     rounds = rounds_of(db, args.repo, base, rev)
+    older = not db or not db.execute("select 1 from sqlite_master where name = 'step_back'").fetchone()
+    backs = {} if older else {row["round"]: row for row in db.execute("select * from step_back")}
     for entry in rounds:
         reason = why_not(args.repo, entry, base)
         print(f"R{entry['id']} {entry['begun']} on {entry['head'][:12]}: {entry['verdict'] or 'no verdict'}"
               f"{'; cannot be relied on: ' + reason if reason else ''}")
+        if entry["id"] in backs:
+            back = backs[entry["id"]]
+            print(f"  stepped back ({back['why'] or 'unasked'}): {printable(back['decided'])}")
     last, reason = relied_on(args.repo, rounds, base, rev)
     print(f"R{last['id']} answers for {rev[:12]}" if last else
           f"no round answers for {rev[:12]}: {reason or 'none reviewed it'}")
@@ -882,6 +909,7 @@ def main(argv: list[str] | None = None) -> int:
     scope.add_argument("--uncommitted", action="store_true", help="the work not committed yet; nothing is registered")
     begin.add_argument("--only", nargs="+", default=[], metavar="PATH", type=path, help="these paths; nothing is registered")
     begin.add_argument("--bar", help="a file: what the change must do and keep true, and what is out of scope")
+    begin.add_argument("--step-back", help="a file: what you decided, and why, where begin asked you to step back")
     sandbox = record.add_mutually_exclusive_group(required=True)
     sandbox.add_argument("--held", action="store_true", help="step 4 said SANDBOX HELD, and you explained every write")
     sandbox.add_argument("--not-held", type=said, metavar="WHY")
@@ -898,8 +926,7 @@ def main(argv: list[str] | None = None) -> int:
     sort.add_argument("--reason", required=True, type=said, help="fix: what reproduced it; reject: the evidence")
     sort.add_argument("--breaks", type=said, help="fix: the line of the bar it breaks, or correctness, or security")
     sort.add_argument("--issue", type=numbered("#?"), help="leave: the issue it is filed as; ask: the job for the user")
-    for step in (begin, sort):
-        step.add_argument("--job", type=numbered("#?"), help="the job whose answer by the user allows this")
+    sort.add_argument("--job", type=numbered("#?"), help="the job whose answer by the user allows this")
     which = show.add_mutually_exclusive_group(required=True)
     which.add_argument("--round", type=numbered("R"), help="print this round's answer and log")
     for step in (scope, check, which):

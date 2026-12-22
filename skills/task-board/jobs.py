@@ -167,7 +167,8 @@ def parse_time(text: str) -> datetime:
 def human_messages(records) -> list:
     """(time, text) of each message the user typed, from a Claude Code transcript's records (parsed JSON lines).
     A typed message is a `user` record, or a `queued_command` attachment (typed while a turn ran), whose origin kind
-    is "human"; a message from another session has the kind "peer"."""
+    is "human"; a message from another session has the kind "peer". One that begins with "BRIEF " is left out: a script
+    pasted it into a new session's prompt, and Claude Code records that as typed."""
     found = []
     for record in records:
         if not isinstance(record, dict) or not isinstance(record.get("timestamp"), str):
@@ -185,7 +186,7 @@ def human_messages(records) -> list:
             origin = attachment.get("origin") or record.get("origin") or {}
             if attachment.get("type") == "queued_command" and origin.get("kind") == "human":
                 text = attachment.get("prompt") if isinstance(attachment.get("prompt"), str) else None
-        if text:
+        if text and not text.startswith("BRIEF "):
             try:
                 found.append((parse_time(record["timestamp"]), text))
             except ValueError:

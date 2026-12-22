@@ -13,7 +13,7 @@ A project that keeps its tasks on a GitHub board says so in its `CLAUDE.md`, and
 - **Status** says where an item stands, and whose move it is. Needs you and Triage are the user's; Todo and In Progress are a session's:
   - **Needs you:** a job for the user (below), waiting for their answer. No session works on anything here.
   - **Triage:** recorded, not yet accepted for work. An item with no Status counts as Triage. That is where `sync` puts every open issue missing from the board, the user's and strangers' alike, and where a board with GitHub's auto-add puts new ones.
-  - **Todo:** the user has queued it for work.
+  - **Todo:** queued for work, by the user or on their standing permission (step 2).
   - **In Progress:** a session has claimed it.
   - **Done:** merged into the integration branch, and closed.
 - **Priority** has the options Urgent, High, Medium and Low. An issue without one counts as the middle option, Medium. The user sets it. Where it lives depends on who owns the board:
@@ -72,12 +72,12 @@ On 3, read the message and do not force the step another way. A step that failed
      - **It also settles the open jobs:** one found in Triage or Todo moves to Needs you, and one without the `needs-you` label gets it. That carries over a job filed before the column existed, and one a hand moved.
    - **A board without the Needs you option** stops every step with exit 1, naming `setup_board.py`: tell the user, who reruns it for that repository (§ Setting up a project's board). It adds the option and changes nothing else.
 1. **What is next:** `ready` (`--json` for a list to parse). Take the top item, unless the user names one.
-2. **Claim it before any work,** before the branch's first commit: `claim N --branch <branch> --worktree <path>`. This moves it to In Progress and comments the branch. If another session's claim comment is earlier, the step exits 3: leave that issue and take the next. If the user asks for work on an issue still in Triage, run `queue N [--priority <option>]` first. Only the user's ask allows that, because Triage is their gate.
+2. **Claim it before any work,** before the branch's first commit: `claim N --branch <branch> --worktree <path>`. This moves it to In Progress and comments the branch. If another session's claim comment is earlier, the step exits 3: leave that issue and take the next. If the user asks for work on an issue still in Triage, run `queue N [--priority <option>]` first. Only the user's ask allows that, because Triage is their gate, or a standing permission of theirs that the project's `CLAUDE.md` states, within its limits: then add a note saying why this one. A standing permission never covers an issue that someone other than the user or a session opened: a stranger's issue waits in Triage until the user accepts it.
    - **Work the user asks for with no issue covering it,** such as "go on with the plan" or a named milestone: `file --todo --title …` first, since the user's ask is what queues it, then claim it. An empty `ready` list does not mean the board has nothing to do with the work.
 3. **Filing:**
    - **The user asks for something to be done or queued:** `file --todo --title … [--priority …] [--body …] [--blocked-by 3,7]`.
    - **`/backlog`, an idea parked for later:** `file --triage --title …`.
-   - **A follow-up you find while working,** a bug outside your task or a gap the user should hear about: `file --triage --title … --body "Found while working on #N: …"`, then say in your reply "filed #M in Triage". Do not start on it: it is not ready work until the user moves it to Todo.
+   - **A follow-up you find while working,** a bug outside your task or a gap the user should hear about: `file --triage --title … --body "Found while working on #N: …"`, then say in your reply "filed #M in Triage". Do not start on it: it is not ready work until it is queued (step 2).
 4. **An ExecPlan:** when the work needs one, cite `#N` in the plan's purpose, or in each milestone's Progress entry where every milestone has an issue, and comment the plan's path on each issue once.
 5. **Stopping before it is done:** `release N --branch <branch> --reason "…"`. It returns to Todo with your reason as a comment. Only the branch holding the claim may release it.
 6. **Done:** a finished branch that is not merged yet is not Done. Which way the issue closes depends on how the project merges. Its `CLAUDE.md` says which.
@@ -102,7 +102,7 @@ On 3, read the message and do not force the step another way. A step that failed
      - **If either fails,** fix it before running `merge.py` or asking for the merge: the description with `gh pr edit <PR> --body-file …`, a commit message by asking the user how, since rewriting a pushed commit needs their permission.
 
      If the user closes the PR without merging, `release` the issue.
-   - **By local merges,** in a project whose `CLAUDE.md` says so: only after the merge into the integration branch (`develop`, or `main` where that is the only branch), which the user approved, run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
+   - **By local merges,** in a project whose `CLAUDE.md` says so: only after the merge into the integration branch (`develop`, or `main` where that is the only branch), which the user approved or the project's own merge script allowed, run `done N --branch <branch> --evidence "merge <sha> into develop; <checks that passed>; plan <path>"`.
 
    Either way, only the branch holding the claim closes the issue.
 
@@ -117,7 +117,7 @@ On 3, read the message and do not force the step another way. A step that failed
    - **A worker files its own question:** a question for the user is filed with `ask`, holding up its own issue, before it is sent to anyone. The coordinator does not answer it.
    - **The coordinator** files its own jobs, such as merge approvals and captures, and bundles related ones into one.
 8. **The user's answer:** the user types it in a terminal cell, as `#312 A`. The session holding those words then runs `board.py answer 312 --quote "#312 A"`.
-   - **Only the user's own words count.** It reads the session's own transcript, and accepts the quote only from a message the user typed there after the job was filed, not one a worker sent. The message must name the job once, with one of the answers it declares: an option's letter, `approve` or `decline`, or `done`.
+   - **Only the user's own words count.** It reads the session's own transcript, and accepts the quote only from a message the user typed there after the job was filed, not one a worker sent, nor one beginning with `BRIEF `, which a script typed. The message must name the job once, with one of the answers it declares: an option's letter, `approve` or `decline`, or `done`.
    - **Any session holding the words may run it,** usually the coordinator's: the check is the gate, not who filed the job.
    - **After a resume** under a new session, the words are not in the current transcript; ask the user to type them again.
    - **A refusal** (exit 3) says why; never answer in the user's place.
@@ -132,9 +132,9 @@ A project whose `.task-board.json` names a `page` gets one generated page that a
 - **Needs you:** a table, one row per open job, oldest first. Its columns are the linked number, the kind, the question, the options with their costs, the recommendation, what the job holds up, how long it has waited, and how to answer. A warning line appears above it when more than 7 are open (`plans/0038-task-board-needs-you-table.md`).
 - **The project's own blocks,** such as its goals, from `page_blocks`.
 - **In progress:** one line per claimed issue: its goal, step n of m, now, next, and whose turn it is. The turn is yours when a job holds the work up.
-- **Since you last looked:** answers, merges, the coordinator's calls and findings since the user's last message in the coordinator's cell, at most 10 lines, then a link.
+- **Since you last looked:** answers, merges, the coordinator's calls and findings since the user's last message in any session of the project, at most 10 lines, then a link.
 
-**When it is drawn:** every step that writes to the board draws it again, in the main checkout, whichever worktree the step ran in. So does `board.py page`, and the coordinator's Stop hook.
+**When it is drawn:** every step that writes to the board draws it again, in the main checkout, whichever worktree the step ran in. So does `board.py page`, and the Stop hook of a session in the main checkout.
 - **The first line** reads `Updated HH:MM`, or `Out of date since HH:MM: …` when the board could not be read.
 - **Its settings** come from the main checkout's own `.task-board.json`.
 
@@ -152,7 +152,7 @@ A project whose `.task-board.json` names a `page` gets one generated page that a
 - **SessionStart** has the session watch the page.
 - **FileChanged** puts the page back after a write by any program. Its group has no matcher: SessionStart names the page to watch.
 - **PostToolUse** puts it back too, and tells the session at once.
-- **Stop** acts only in the main checkout, where the coordinator works. It stamps the time of the user's last typed message there, which Since counts from, then draws the page.
+- **Stop** stamps the time of the user's last typed message, which Since counts from, in any session that the hook runs in: wired in `.claude/settings.local.json` of the main checkout, that is every worktree's too. In the main checkout it then draws the page.
 
 ## Rules
 
@@ -160,7 +160,7 @@ A project whose `.task-board.json` names a `page` gets one generated page that a
 - **Work only on ready items,** or on one the user names and has queued.
 - **Change only the issues you file or have claimed:** comment, move, close. Never edit or close anyone else's issue, and never delete a comment. GitHub cannot restore one. Four steps are the exceptions, each by its own rule:
   - **`sync`** adds open issues missing from the board, in Triage;
-  - **`queue`** acts on the user's ask;
+  - **`queue`** acts on the user's ask, or on their standing permission in the project's `CLAUDE.md`, which never covers a stranger's issue;
   - **`note`** adds its marked comment to any open issue;
   - **`answer`** closes any open job, on the user's own words.
 - **A question for the user is a job, never a message only.** A worker files its own with `ask`; only the user's words close it.

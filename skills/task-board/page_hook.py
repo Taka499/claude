@@ -11,8 +11,8 @@
   A page that differs, and is not older than the copy, was written by hand: it is put back, the catch is logged in
   .git/task-board/restores.log (`check` counts them), and after a tool call the session is told why. A page older
   than the copy is the helper's own write in progress, and is left alone.
-- **stop** acts only in a session working in the main checkout, the coordinator's. It records when the user last
-  typed there, which "Since you last looked" counts from, then draws the page again.
+- **stop** records when the user last typed in this session; "Since you last looked" counts from the latest over the
+  project's sessions. In the main checkout it then draws the page again.
 Each reads the hook's JSON on stdin and exits 0 whatever happens: a failing hook must not stop the session.
 Tests: python3 -m unittest discover -s skills/task-board
 """
@@ -38,14 +38,20 @@ TOLD = ("{page} is drawn by the task-board helper from the board, and was just c
 
 def locate(cwd: Path, paths=None):
     """(the page, the .git/task-board folder, the main checkout's root) for the project at `cwd`; None when it
-    names no page or git cannot name its main checkout."""
+    names no page or git cannot name its main checkout. The main checkout's settings decide, so a worktree whose
+    branch has no .task-board.json, or one naming no page, still finds the page."""
     try:
         config = board.parse_config(board.find_config(cwd).read_text(encoding="utf-8"))
     except (board.BoardError, OSError):
-        return None
-    if not config.page:
-        return None
+        config = None
     root, state = paths if paths is not None else board.checkout_paths(cwd)
+    if config is None and root is not None:
+        try:
+            config = board.parse_config((root / board.CONFIG_FILE).read_text(encoding="utf-8"))
+        except (board.BoardError, OSError):
+            return None
+    if config is None:
+        return None
     config = board.main_checkout_config(config, root)
     if root is None or not config.page:
         return None
@@ -110,14 +116,16 @@ def main(argv: list, stdin: str, cwd: Path | None = None, now: datetime | None =
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
                                                          "additionalContext": TOLD.format(page=page)}}))
     elif mode == "stop":
-        if here.resolve() != root.resolve():
-            return 0  # a worker's session: the helper already redraws after each of its writes
-        typed = last_typed(given.get("transcript_path") or "")
-        if typed is not None:
+        transcript = given.get("transcript_path") or ""
+        typed = last_typed(transcript)
+        mine = state / board.SEEN / Path(transcript).stem  # a session's own hooks follow one another
+        if typed is not None and typed > (board.stamp_at(mine) or datetime.min.replace(tzinfo=timezone.utc)):
             try:
-                board.write_atomically(state / "seen", typed.isoformat())
+                board.write_atomically(mine, typed.isoformat())
             except OSError:
                 pass
+        if here.resolve() != root.resolve():
+            return 0  # a worktree's session: the helper already redraws after each of its writes
         try:
             run([sys.executable, "-I", str(BOARD), "page"], cwd=root, capture_output=True, text=True, encoding="utf-8",
                 timeout=REDRAW_TIMEOUT)

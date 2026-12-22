@@ -23,7 +23,7 @@ Usage:
                                      open job for the user in Needs you, labelled needs-you: plan 0039)
     python3 -I board.py ready [--json]
     python3 -I board.py file (--triage | --todo [--priority NAME]) --title TITLE [--body BODY] [--blocked-by 3,7]
-    python3 -I board.py queue N [--priority NAME]               (only when the user asks: Triage is their gate)
+    python3 -I board.py queue N [--priority NAME]               (on the user's ask or standing permission: Triage is their gate)
     python3 -I board.py claim N --branch BRANCH [--worktree PATH]
     python3 -I board.py release N --branch BRANCH --reason TEXT
     python3 -I board.py done N --branch BRANCH --evidence TEXT
@@ -78,6 +78,7 @@ NOTE_MARKS = {"decided": "task-board decided:", "finding": "task-board finding:"
 EVENT_MARKS = ((ANSWER_MARK, "answered"), (DONE_MARK, "done"), (NOTE_MARKS["decided"], "coord decided"),
                (NOTE_MARKS["finding"], "found"))
 STATE_DIR = "task-board"  # inside the main checkout's .git: the page's generated copy, the last-seen stamp, the log
+SEEN = "seen.d"  # in it: when the user last typed, one file for each session
 BLOCKS_TIMEOUT, BLOCKS_MAX_LINES = 30, 30
 LIMIT = "1000"  # gh's list commands default to 30 items
 # The REST version every REST call names. Supported until at least 2028-03-10; `check` warns when GitHub marks it
@@ -670,12 +671,18 @@ def parse_option(text: str) -> dict:
     return {"key": parts[0].strip(), "text": parts[1].strip(), "cost": parts[2].strip()}
 
 
-def last_seen(state: Path | None, now: datetime) -> datetime:
-    """When the user last looked: the stamp the coordinator's Stop hook writes, or a day ago without one."""
+def stamp_at(path: Path) -> datetime | None:
     try:
-        return jobs.utc((state / "seen").read_text(encoding="utf-8").strip())
+        return jobs.utc(path.read_text(encoding="utf-8").strip())
     except (OSError, ValueError, TypeError, AttributeError):
-        return now - timedelta(days=1)
+        return None
+
+
+def last_seen(state: Path | None, now: datetime) -> datetime:
+    """When the user last looked: the latest of the stamps that the Stop hook writes, one file for each session so that two
+    hooks at once cannot undo each other (`seen` is from before that), or a day before `now` without one."""
+    paths = [state / "seen", *(state / SEEN).glob("*")] if state else []
+    return max((at for at in map(stamp_at, paths) if at), default=now - timedelta(days=1))
 
 
 def utf8_stdio() -> None:
@@ -1065,12 +1072,12 @@ class Board:
             self.set_status(item_id, TODO if todo else TRIAGE)
         except (GhError, KeyError, ValueError, TypeError) as error:
             raise GhError(f"issue #{number} was created, but placing it on the board failed ({error}); it counts as"
-                          f" {TRIAGE}. Run `queue {number}` on the user's ask, or set it on the board.") from None
+                          f" {TRIAGE}. Run `queue {number}` on the user's ask or standing permission, or set it on the board.") from None
         return number
 
     def queue(self, number: int, priority: str | None) -> None:
         """Accept a Triage item into Todo. Triage is the user's gate, so a session runs this only when the user
-        asks for that issue to be worked on or queued. Refuses a closed issue and one with a live claim, so a
+        asks for that issue to be worked on or queued, or within a standing permission of theirs. Refuses a closed issue and one with a live claim, so a
         Status misread as blank cannot pull finished or claimed work back into the queue."""
         item = self.item(number)
         if status_of(item) != TRIAGE:
