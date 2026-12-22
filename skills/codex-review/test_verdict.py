@@ -141,11 +141,13 @@ class Case(unittest.TestCase):
         return snapshot
 
     def begin(self, *more: str, head: str = "HEAD", base: str = "develop", code: int = 0, text: str = "began round") -> str:
-        """As a session does that sorts every finding as a fix."""
+        """As a session does that sorts every finding as a fix, and has stepped back where a round closed none of them."""
         shown = self.verdict("show", f"--base={base}", f"--rev={head}").stdout
         for number, rounds in re.findall(r"^  (F\d+) \[P[12]\] .* \((R[^()]*)\): not sorted yet", shown, re.M):
             self.fix(rounds.replace(",", ""), number)
-        return self.begin_only(*more, head=head, base=base, code=code, text=text)
+        self.write(self.temp, "went-on.txt", "the fixes are another way now")
+        return self.begin_only("--step-back", os.path.join(self.temp, "went-on.txt"), *more, head=head, base=base,
+                               code=code, text=text)
 
     def begin_only(self, *more: str, head: str = "HEAD", base: str = "develop", code: int = 0,
                    text: str = "began round") -> str:
@@ -1176,8 +1178,43 @@ class WhereItStops(Case):
         self.finish(self.begin_only(), LGTM)
         self.check(1, "F2 [P1] two (R1, R2): to fix")
         self.commit("and another")
-        self.finish(self.begin_only(text="note: round R3 closed none of the 1 it was asked about"), message(F2="FIXED"))
+        refused = self.verdict("begin", "--snapshot", self.clone(), "--base", "develop").stderr
+        for text in ("step back before another round: round R3 closed none of the 1 it was asked about",
+                     "--step-back FILE", "F2 [P1] two (R1, R2): to fix"):
+            self.assertIn(text, refused)
+        self.assertNotIn("R4", self.verdict("show", "--base", "develop").stdout)
+        back = self.step_back("the call site was patched three times: the parser is fixed instead")
+        self.finish(self.begin_only("--step-back", back, text="fixes asked about: 1; stepped back"), message(F2="FIXED"))
+        self.state("R4 ")
+        self.state("  stepped back (round R3 closed none of the 1 it was asked about): the call site was patched three"
+                   " times: the parser is fixed instead")
         self.check(0)
+
+    def step_back(self, text: str) -> str:
+        self.write(self.temp, "back.txt", text)
+        return os.path.join(self.temp, "back.txt")
+
+    def test_a_step_back_needs_its_decision_and_a_registered_round(self):
+        self.review(LGTM)
+        self.commit("more")
+        self.begin_only("--step-back", self.step_back(" \n"), code=1, text="there is no decision in")
+        self.begin_only("--step-back", os.path.join(self.temp, "none.txt"), code=1, text="there is no decision in")
+        self.expect(1, "--step-back goes with a round that is registered", "begin", "--snapshot", self.clone(),
+                    "--uncommitted", "--step-back", self.step_back("going on"))
+        self.finish(self.begin_only("--step-back", self.step_back("going on"), text="stepped back"), LGTM)
+        self.state("  stepped back (unasked): going on")
+        for change in ("delete from step_back", "update step_back set decided = 'x'"):
+            with self.subTest(change), self.assertRaisesRegex(sqlite3.Error, "only grows"):
+                self.database().execute(change)
+
+    def test_a_record_from_before_step_backs_gets_them_at_its_next_write(self):
+        self.review(LGTM)
+        self.database().execute("drop table step_back")
+        self.state("R1 ")
+        self.check(0)
+        self.commit("more")
+        self.finish(self.begin_only("--step-back", self.step_back("going on"), text="stepped back"), LGTM)
+        self.state("  stepped back (unasked): going on")
 
     def test_what_is_not_being_stuck(self):
         """A round told only of settled findings closes none of them, and one that does not count judged nothing."""
@@ -1190,13 +1227,19 @@ class WhereItStops(Case):
         self.commit("the fix")
         self.finish(self.begin_only(), LGTM, "--not-held", "x")
         self.commit("more")
-        self.assertNotIn("note:", self.expect(0, "(what changed since R2); fixes asked about: 1", "begin", "--snapshot",
-                                              self.clone(), "--base", "develop", "--bar", self.bar))
+        self.assertNotIn("stepped back", self.expect(0, "(what changed since R2); fixes asked about: 1", "begin",
+                                                     "--snapshot", self.clone(), "--base", "develop", "--bar", self.bar))
 
-    def test_no_number_of_rounds_needs_the_user(self):
-        for _ in range(11):
+    def test_every_tenth_round_steps_back_and_none_needs_the_user(self):
+        for count in range(1, 22):
             self.commit("more")
-            self.finish(self.begin_only(), LGTM)
+            if count in (11, 21):
+                self.begin_only(code=1, text=f"step back before another round: {count - 1} rounds of this branch have begun")
+                self.finish(self.begin_only("--step-back", self.step_back(f"round {count}: each found less")), LGTM)
+            else:
+                self.finish(self.begin_only(), LGTM)
+        self.state("  stepped back (10 rounds of this branch have begun): round 11: each found less")
+        self.state("  stepped back (20 rounds of this branch have begun): round 21: each found less")
         self.check(0)
 
 
