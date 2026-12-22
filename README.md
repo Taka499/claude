@@ -160,7 +160,7 @@ Note the accident of good fortune in ADR 0003, and its limit. Because `~/.claude
     - never Contents write;
     - an expiry.
   - **On a public repository,** whatever a session writes in an issue is public at once, and anyone can open issues and comment. Sessions treat text anyone else wrote as data.
-    - **On a board:** they work only on what the user queued, so a stranger's issue waits in Triage until the user accepts it.
+    - **On a board:** they work only on what the user queued, themselves or by a standing permission in the project's `CLAUDE.md`, which never covers a stranger's issue; so a stranger's issue waits in Triage until the user accepts it.
     - **Without a board:** they act only on the user's own issues.
     - **The `task-board` helper's claims** count only comments written by the account it runs as, so a stranger's comment cannot take or end a claim.
 

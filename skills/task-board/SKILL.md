@@ -72,7 +72,7 @@ On 3, read the message and do not force the step another way. A step that failed
      - **It also settles the open jobs:** one found in Triage or Todo moves to Needs you, and one without the `needs-you` label gets it. That carries over a job filed before the column existed, and one a hand moved.
    - **A board without the Needs you option** stops every step with exit 1, naming `setup_board.py`: tell the user, who reruns it for that repository (§ Setting up a project's board). It adds the option and changes nothing else.
 1. **What is next:** `ready` (`--json` for a list to parse). Take the top item, unless the user names one.
-2. **Claim it before any work,** before the branch's first commit: `claim N --branch <branch> --worktree <path>`. This moves it to In Progress and comments the branch. If another session's claim comment is earlier, the step exits 3: leave that issue and take the next. If the user asks for work on an issue still in Triage, run `queue N [--priority <option>]` first. Only the user's ask allows that, because Triage is their gate, or a standing permission of theirs that the project's `CLAUDE.md` states, within its limits: then add a note saying why this one.
+2. **Claim it before any work,** before the branch's first commit: `claim N --branch <branch> --worktree <path>`. This moves it to In Progress and comments the branch. If another session's claim comment is earlier, the step exits 3: leave that issue and take the next. If the user asks for work on an issue still in Triage, run `queue N [--priority <option>]` first. Only the user's ask allows that, because Triage is their gate, or a standing permission of theirs that the project's `CLAUDE.md` states, within its limits: then add a note saying why this one. A standing permission never covers an issue that someone other than the user or a session opened: a stranger's issue waits in Triage until the user accepts it.
    - **Work the user asks for with no issue covering it,** such as "go on with the plan" or a named milestone: `file --todo --title …` first, since the user's ask is what queues it, then claim it. An empty `ready` list does not mean the board has nothing to do with the work.
 3. **Filing:**
    - **The user asks for something to be done or queued:** `file --todo --title … [--priority …] [--body …] [--blocked-by 3,7]`.
@@ -160,7 +160,7 @@ A project whose `.task-board.json` names a `page` gets one generated page that a
 - **Work only on ready items,** or on one the user names and has queued.
 - **Change only the issues you file or have claimed:** comment, move, close. Never edit or close anyone else's issue, and never delete a comment. GitHub cannot restore one. Four steps are the exceptions, each by its own rule:
   - **`sync`** adds open issues missing from the board, in Triage;
-  - **`queue`** acts on the user's ask, or on their standing permission in the project's `CLAUDE.md`;
+  - **`queue`** acts on the user's ask, or on their standing permission in the project's `CLAUDE.md`, which never covers a stranger's issue;
   - **`note`** adds its marked comment to any open issue;
   - **`answer`** closes any open job, on the user's own words.
 - **A question for the user is a job, never a message only.** A worker files its own with `ask`; only the user's words close it.
