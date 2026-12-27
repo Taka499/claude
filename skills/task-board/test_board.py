@@ -148,6 +148,8 @@ class FakeGh:
         self.closed = []  # issues closed by a step, still readable by `gh issue view`
         self.editors = {}  # issue number -> who last edited its text (GraphQL Issue.editor)
         self.labels = []  # the names of the repository's labels
+        self.milestones = []  # the repository's milestones: {number, title, state}
+        self.recently_closed = []  # what `issue list --state closed --search closed:>=…` answers (plan 0059)
 
     @staticmethod
     def kind(args: tuple) -> str:
@@ -167,12 +169,19 @@ class FakeGh:
                 return "versions"
             if path == "user":
                 return "user"
+            if re.fullmatch(r"repos/[^/]+/[^/]+/milestones(\?.*)?", path):
+                return "milestone-create" if "--method" in args else "milestones"
             if re.fullmatch(r"repos/[^/]+/[^/]+/issues/\d+", path):
                 return "issue-node"
             if re.fullmatch(r"repos/[^/]+/[^/]+", path):
                 return "repo-headers" if "-i" in args else "repo"
         if args[:2] == ("issue", "view"):
-            return "comments" if args[args.index("--json") + 1] == "comments" else "issue-view"
+            fields = args[args.index("--json") + 1]
+            if fields == "comments":
+                return "comments"
+            return "issue-answered" if "comments" in fields.split(",") else "issue-view"
+        if args[:2] == ("issue", "list") and "--search" in args and args[args.index("--state") + 1] == "closed":
+            return "issue-closed"
         if args[:2] == ("issue", "list") and "--search" in args:
             return "issue-search"
         if args[:2] == ("issue", "edit"):
@@ -254,6 +263,19 @@ class FakeGh:
                  "single_select_option": {"id": OPTION_IDS.get(name, 0), "name": name, "color": "red"}}])
         if kind == "issue-list":
             return json.dumps(self.issues)
+        if kind == "issue-closed":
+            return json.dumps(self.recently_closed)
+        if kind == "issue-answered":
+            number = int(args[2])
+            entry = next(entry for entry in self.closed + self.recently_closed if entry["number"] == number)
+            return json.dumps({"number": number, "body": entry.get("body", ""), "author": entry.get("author"),
+                               "closedAt": entry.get("closedAt"), "comments": self.comments.get(number, [])})
+        if kind == "milestones":
+            return json.dumps(self.milestones)
+        if kind == "milestone-create":
+            title = variables(args)["title"]
+            self.milestones.append({"number": len(self.milestones) + 1, "title": title, "state": "open"})
+            return json.dumps(self.milestones[-1])
         if kind == "label-list":
             return json.dumps([{"name": name} for name in self.labels])
         if kind == "label-create":
@@ -279,6 +301,10 @@ class FakeGh:
                                         if arg == "--label"]})
                 # gh looks a label up before it creates the issue, and refuses one the repository lacks
                 assert all(label["name"] in self.labels for label in self.issues[-1]["labels"]), args
+                if "--milestone" in args:  # and a milestone too
+                    title = args[args.index("--milestone") + 1]
+                    found = next(m for m in self.milestones if m["title"] == title and m["state"] == "open")
+                    self.issues[-1]["milestone"] = {"number": found["number"], "title": title}
             return self.create_output
         if kind == "issue-view":
             number = int(args[2])
@@ -303,6 +329,12 @@ class FakeGh:
                 name = args[args.index("--add-label") + 1]
                 assert name in self.labels, f"the repository has no label {name!r}"
                 target.setdefault("labels", []).append({"name": name})
+            if "--milestone" in args:
+                title = args[args.index("--milestone") + 1]
+                found = next(m for m in self.milestones if m["title"] == title and m["state"] == "open")
+                target["milestone"] = {"number": found["number"], "title": title}
+            if "--remove-milestone" in args:
+                target["milestone"] = None
             return ""
         if kind == "issue-search":
             return json.dumps([{"number": entry["number"], "url": entry.get("url", ""),
@@ -1419,6 +1451,171 @@ def closed_local_port() -> int:
 
 
 @unittest.skipUnless(shutil.which("gh"), "gh is not installed")
+def goal(number: int, title: str) -> dict:
+    return {"number": number, "title": title}
+
+
+def url(number: int) -> str:
+    return f"https://github.com/{REPO}/issues/{number}"
+
+
+class HtmlPage(unittest.TestCase):
+    """Plan 0059: the HTML page's parts (lanes, what each item waits for, goals), the goal steps, and drawing it."""
+    NOW = board.jobs.utc("2026-11-02T03:00:00Z")
+    SINCE = board.jobs.utc("2026-11-01T00:00:00Z")
+    APPROVE = {"kind": "approve", "summary": "checks green"}
+
+    def work(self, number, created="2026-10-01T00:00:00Z", blocked_by=None, milestone=None, **more):
+        return dict(issue(number, created, blocked_by), body="", url=url(number), milestone=milestone, **more)
+
+    def job(self, number, **more):
+        return dict(issue(number), body=job_body(self.APPROVE), url=url(number), **more)
+
+    def parts(self, items, issues, closed=(), closed_jobs=None, priority_of=None, slots=None):
+        return board.html_parts(items, issues, list(closed), closed_jobs or {}, REPO, PRIORITIES, priority_of or {},
+                                slots, self.SINCE, login="me")
+
+    def test_waiting_is_the_queue_in_order_then_blocked_work_saying_what_it_waits_for(self):
+        items = [item(n, "Todo") for n in (1, 2, 3, 4, 5)] + [item(9, "Needs you"), item(8, "In Progress")]
+        issues = [self.work(1, "2026-10-03T00:00:00Z"), self.work(2, "2026-10-02T00:00:00Z"),
+                  self.work(3, "2026-10-01T00:00:00Z"),
+                  self.work(4, blocked_by=[{"number": 9, "state": "OPEN"}]),
+                  self.work(5, blocked_by=[{"number": 8, "state": "OPEN"}, {"number": 7, "state": "CLOSED"}]),
+                  self.job(9), self.work(8)]
+        found = self.parts(items, issues, priority_of={1: "Urgent", 2: "", 3: "Low"})
+        waiting = [(e["number"], e.get("order"), e["waits"], [n for n, _, _ in e.get("on", [])])
+                   for e in found["waiting"]]
+        self.assertEqual(waiting, [(1, 1, "ready", []), (2, 2, "ready", []), (3, 3, "ready", []),
+                                   (4, None, "you", [9]), (5, None, "issue", [8])])
+        self.assertEqual([e["number"] for e in found["running"]], [8])
+        self.assertEqual(found["jobs"][0]["holds_up"], [(4, url(4), "issue 4")], "with titles, for the card")
+
+    def test_a_full_set_of_slots_makes_ready_work_wait_for_a_free_slot(self):
+        items, issues = [item(1, "Todo"), item(8, "In Progress")], [self.work(1), self.work(8)]
+        self.assertEqual(self.parts(items, issues, slots=1)["waiting"][0]["waits"], "slot")
+        self.assertEqual(self.parts(items, issues, slots=2)["waiting"][0]["waits"], "ready")
+        self.assertEqual(self.parts(items, issues)["waiting"][0]["waits"], "ready")
+
+    def test_running_work_held_by_a_job_waits_for_you(self):
+        items = [item(8, "In Progress"), item(9, "Needs you")]
+        issues = [self.work(8, blocked_by=[{"number": 9, "state": "OPEN"}]), self.job(9)]
+        self.assertEqual(self.parts(items, issues)["running"][0]["waits_on"], [(9, url(9), "issue 9")])
+
+    def test_triage_work_whose_job_was_answered_waits_to_be_queued_and_the_rest_are_ideas(self):
+        answered = {"number": 6, "state": "CLOSED", "url": url(6), "title": "the job"}
+        items = [item(1, None), item(2, "Triage"), item(3, "Triage"), item(4, "Triage"), item(9, "Needs you")]
+        issues = [self.work(1, blocked_by=[answered]),
+                  self.work(2, blocked_by=[dict(answered, number=7)]),  # closed, but not a job
+                  self.work(3, blocked_by=[answered, {"number": 9, "state": "OPEN"}]),  # a job still open
+                  self.work(4), self.job(9)]
+        when = board.jobs.utc("2026-10-20T00:00:00Z")
+        found = self.parts(items, issues, closed_jobs={6: ("A", when)})
+        self.assertEqual([(e["number"], e["waits"], e["answers"]) for e in found["waiting"]],
+                         [(1, "queue", [("A", when)])])
+        self.assertEqual([e["number"] for e in found["ideas"]], [2, 3, 4])
+        self.assertEqual(board.triage_closed_blockers(items, issues, REPO, login="me"), [6, 7])
+
+    def test_done_is_work_closed_as_completed_in_the_period_newest_first(self):
+        closed = [dict(self.work(11, milestone=goal(2, "Speed")), closedAt="2026-11-01T05:00:00Z",
+                       stateReason="COMPLETED"),
+                  dict(self.work(12), closedAt="2026-11-02T01:00:00Z", stateReason="COMPLETED"),
+                  dict(self.work(13), closedAt="2026-10-31T23:59:00Z", stateReason="COMPLETED"),  # before
+                  dict(self.work(14), closedAt="2026-11-01T06:00:00Z", stateReason="NOT_PLANNED"),
+                  dict(self.job(15), closedAt="2026-11-01T06:00:00Z", stateReason="COMPLETED")]
+        found = self.parts([], [], closed)
+        self.assertEqual([(e["number"], e["goal"]) for e in found["done"]], [(12, None), (11, "Speed")])
+
+    def test_goals_are_milestones_in_the_order_they_were_made(self):
+        issues = [self.work(1, milestone=goal(3, "Later")), self.work(2, milestone=goal(1, "First")),
+                  self.work(3, milestone=None)]
+        self.assertEqual(board.goal_order(issues), ["First", "Later"])
+        self.assertEqual(self.parts([item(n, "Todo") for n in (1, 2, 3)], issues)["goals"], ["First", "Later"])
+        with self.assertRaises(board.GhError):
+            board.goal_of({"number": 1, "milestone": "First"})
+
+    def test_a_malformed_todo_issue_is_with_the_jobs_not_in_the_queue(self):
+        broken = dict(self.work(1), body=board.jobs.BLOCK_START + "\n{\n-->")
+        found = self.parts([item(1, "Todo"), item(2, "Todo")], [broken, self.work(2)])
+        self.assertEqual([e["number"] for e in found["waiting"]], [2])
+        self.assertEqual([j["number"] for j in found["jobs"]], [1])
+
+    def test_the_period_starts_at_midnight_yesterday_local_time(self):
+        start = board.period_start(self.NOW)
+        local = self.NOW.astimezone()
+        self.assertEqual((start.hour, start.minute), (0, 0))
+        self.assertEqual(start.date(), (local - timedelta(days=1)).date())
+
+    def test_config_takes_slots(self):
+        base = {"owner": "o", "project": 1, "repo": REPO}
+        self.assertEqual(board.parse_config(json.dumps(dict(base, slots=4))).slots, 4)
+        self.assertIsNone(board.parse_config(json.dumps(base)).slots)
+        for bad in (0, -1, "4", 2.5, True):
+            with self.subTest(bad=bad), self.assertRaises(board.BoardError):
+                board.parse_config(json.dumps(dict(base, slots=bad)))
+
+    def test_goal_sets_an_open_milestone_and_starts_one_only_with_new(self):
+        gh = FakeGh(items=[item(1, "Todo")], issues=[self.work(1)])
+        gh.milestones = [{"number": 1, "title": "Speed", "state": "open"},
+                         {"number": 2, "title": "Old", "state": "closed"}]
+        made = make_board(gh)
+        made.set_goal(1, "Speed", False)
+        self.assertEqual(gh.issues[0]["milestone"]["title"], "Speed")
+        with self.assertRaisesRegex(board.BoardError, "open goals: Speed"):
+            made.set_goal(1, "Sped", False)
+        with self.assertRaises(board.Refused):
+            made.set_goal(1, "Old", True)
+        with self.assertRaises(board.Refused):
+            made.set_goal(5, "Speed", False)
+        with self.assertRaisesRegex(board.BoardError, "plain explanation"):
+            made.set_goal(1, "Fix E193", True)
+        self.assertNotIn("milestone-create", gh.kinds())
+        made.set_goal(1, "Deck finder", True)
+        self.assertEqual((gh.milestones[-1]["title"], gh.issues[0]["milestone"]["title"]),
+                         ("Deck finder", "Deck finder"))
+        made.set_goal(1, None, False)
+        self.assertIsNone(gh.issues[0]["milestone"])
+
+    def test_file_with_a_goal_checks_it_before_creating_the_issue(self):
+        gh = FakeGh(items=[], issues=[])
+        with self.assertRaises(board.BoardError):
+            make_board(gh).file("t", "", False, None, None, "Speed", False)
+        self.assertNotIn("issue-create", gh.kinds())
+        make_board(gh).file("t", "", False, None, None, "Speed", True)
+        self.assertEqual(gh.issues[0]["milestone"]["title"], "Speed")
+
+    def test_new_goes_with_a_goals_name(self):
+        for argv in (["goal", "1", "--none", "--new"], ["file", "--triage", "--title", "t", "--new"]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                board.parse_args(argv)
+
+    def test_a_page_named_html_is_drawn_as_html_and_marked_when_out_of_date(self):
+        folder = Path(tempfile.mkdtemp())
+        root, state = folder / "repo", folder / "repo" / ".git" / "task-board"
+        root.mkdir()
+        (root / ".task-board.json").write_text(json.dumps({"owner": "o", "project": 1, "repo": REPO,
+                                                           "page": "coord/board.html", "slots": 2}))
+        answered = {"number": 6, "state": "CLOSED", "url": url(6), "title": "the job"}
+        gh = FakeGh(items=[item(1, "Todo"), item(2, "Triage"), item(8, "In Progress")],
+                    issues=[self.work(1, milestone=goal(1, "Speed")), self.work(2, blocked_by=[answered]),
+                            self.work(8)])
+        gh.closed = [dict(self.job(6), closedAt="2026-11-01T02:00:00Z")]
+        gh.comments[6] = [comment(f"{board.ANSWER_MARK} B — the user's words", "02:00")]
+        gh.recently_closed = [dict(self.work(11, milestone=goal(1, "Speed")), closedAt="2026-11-01T05:00:00Z",
+                                   stateReason="COMPLETED")]
+        code = board.main(["page"], gh=gh, cwd=root, now=self.NOW, paths=(root, state))
+        self.assertEqual(code, 0)
+        page = (root / "coord" / "board.html").read_text()
+        self.assertEqual(page, (state / "page.md").read_text())
+        self.assertTrue(page.startswith("<!DOCTYPE html>"))
+        self.assertIn("Running · 1 of 2", page)
+        self.assertIn(f'<a href="{url(6)}" title="the job">#6</a> answered B', page)
+        self.assertIn("Done since yesterday · 1", page)
+        self.assertIn("Speed · 1", page)
+        gh.fail_on = "issue-closed"
+        self.assertEqual(board.main(["page"], gh=gh, cwd=root, now=self.NOW, paths=(root, state)), 2)
+        self.assertIn('<p id="stamp" class="stale"', (root / "coord" / "board.html").read_text())
+
+
 class ZzRealGhAcceptsEveryCommand(unittest.TestCase):
     """Runs the real gh on every distinct command the tests above produced, with its host pointed at a local port
     confirmed closed and a dummy token. gh checks flags, argument combinations and --json field names before it opens a
