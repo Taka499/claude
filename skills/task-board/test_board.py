@@ -269,7 +269,8 @@ class FakeGh:
             number = int(args[2])
             entry = next(entry for entry in self.closed + self.recently_closed if entry["number"] == number)
             return json.dumps({"number": number, "body": entry.get("body", ""), "author": entry.get("author"),
-                               "closedAt": entry.get("closedAt"), "comments": self.comments.get(number, [])})
+                               "state": entry.get("state", "CLOSED"), "closedAt": entry.get("closedAt"),
+                               "comments": self.comments.get(number, [])})
         if kind == "milestones":
             page = int(re.search(r"[?&]page=(\d+)", args[-1]).group(1))
             return json.dumps(self.milestones[(page - 1) * 100:page * 100])
@@ -1599,6 +1600,22 @@ class HtmlPage(unittest.TestCase):
         self.assertEqual(found["jobs"][0]["holds_up"], [], "#9 here holds nothing up")
         self.assertEqual(board.triage_closed_blockers(items, issues, REPO, login="me"), [])
 
+    def test_a_malformed_card_keeps_what_it_holds_up(self):
+        broken = dict(self.work(1), body=board.jobs.BLOCK_START + "\n{\n-->")
+        items = [item(1, "Todo"), item(2, "Todo")]
+        found = self.parts(items, [broken, self.work(2, blocked_by=[{"number": 1, "state": "OPEN"}])])
+        self.assertEqual(found["jobs"][0]["holds_up"], [(2, url(2), "issue 2")])
+        self.assertEqual(found["waiting"][0]["waits"], "issue", "a malformed block is not a job to wait on")
+
+    def test_a_page_whose_link_leads_to_the_other_format_is_refused(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        (root / "board.md").write_text("x")
+        (root / "board.html").symlink_to(root / "board.md")
+        (root / "notes.md").symlink_to(root / "board.md")
+        with self.assertRaisesRegex(OSError, "other format"):
+            board.page_target(root, "board.html")
+        self.assertEqual(board.page_target(root, "notes.md"), root / "board.md")
+
     def test_open_work_in_needs_you_or_done_is_still_shown(self):
         items = [item(1, "Needs you"), item(2, "Done")]
         found = self.parts(items, [self.work(1), self.work(2)])
@@ -1606,21 +1623,25 @@ class HtmlPage(unittest.TestCase):
                          [(1, "status", "Needs you"), (2, "status", "Done")])
 
     def test_every_open_issue_is_shown_once(self):
-        statuses = ["Needs you", "Triage", "Todo", "In Progress", "Done", None]
+        statuses = ["Needs you", "Triage", "Todo", "In Progress", "Done", None, "Paused"]
         items = [item(n, status) for n, status in enumerate(statuses, 1)] + \
                 [item(n, status) for n, status in enumerate(statuses, 11)]
-        issues = [self.work(n) for n in range(1, 7)] + [self.job(n) for n in range(11, 17)] + [self.work(20)]
+        issues = [self.work(n) for n in range(1, 8)] + [self.job(n) for n in range(11, 18)] + [self.work(20)]
+        issues += [dict(self.work(21), body=board.jobs.BLOCK_START + "\n{\n-->")]  # malformed, not on the board
         found = self.parts(items, issues)
         shown = [e["number"] for lane in ("jobs", "running", "waiting", "ideas") for e in found[lane]]
         self.assertEqual(sorted(shown), sorted(i["number"] for i in issues))
+        paused = next(e for e in found["waiting"] if e["number"] == 7)
+        self.assertEqual((paused["waits"], paused["status"]), ("status", "Paused"))
 
     def test_a_job_closed_without_an_answer_is_not_answered(self):
         gh = FakeGh(items=[], issues=[])
         gh.closed = [dict(self.job(6), closedAt="2026-11-01T02:00:00Z"),
-                     dict(self.job(7), closedAt="2026-11-01T02:00:00Z"), dict(self.work(8), closedAt=None)]
-        gh.comments[7] = [comment(f"{board.ANSWER_MARK} A — the user's words", "02:00")]
-        gh.comments[8] = [comment(f"{board.ANSWER_MARK} A — not a job", "02:00")]
-        found = make_board(gh).answered_jobs([6, 7, 8])
+                     dict(self.job(7), closedAt="2026-11-01T02:00:00Z"), dict(self.work(8), closedAt=None),
+                     dict(self.job(9), closedAt=None, state="OPEN")]  # reopened since its blocker was read
+        for number in (7, 8, 9):
+            gh.comments[number] = [comment(f"{board.ANSWER_MARK} A — the user's words", "02:00")]
+        found = make_board(gh).answered_jobs([6, 7, 8, 9])
         self.assertEqual(list(found), [7])
         self.assertEqual(found[7][0], "A")
 
@@ -1634,9 +1655,12 @@ class HtmlPage(unittest.TestCase):
         self.assertEqual(gh.issues[0]["milestone"]["title"], "Speed")
         with self.assertRaises(board.Refused):
             made.set_goal(1, "Old", True)
-        gh.milestones.append({"number": 103, "title": None, "state": "open"})
-        with self.assertRaises(board.GhError):
-            made.set_goal(1, "New", True)
+        for bad in ({"number": 103, "title": None, "state": "open"}, {"number": 103, "title": " ", "state": "open"},
+                    {"number": 103, "title": "Old", "state": "open"}):  # the last: one name, open and closed
+            gh.milestones.append(bad)
+            with self.subTest(bad=bad), self.assertRaises(board.GhError):
+                made.set_goal(1, "New", True)
+            gh.milestones.pop()
         self.assertNotIn("milestone-create", gh.kinds())
 
     def test_only_a_page_named_html_is_html(self):

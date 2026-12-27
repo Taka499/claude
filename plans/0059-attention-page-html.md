@@ -41,6 +41,13 @@ Round R35 on the whole branch: CHANGES REQUESTED, ten findings, the sandbox held
 - **F83:** the real-gh acceptance test's `skipUnless` had come to decorate a test helper.
 - **F84 (P3), left:** the page's script assumes its own two views and buttons, which the page always has.
 
+Round R36 on the fixes: F76, F79, F81, F82 and F83 fixed; four not yet, and one new, each fixed with a test:
+- **F75:** a page whose symlink leads to a file of the other format could still take the other copy; the page's real path must now be of the format its name gives.
+- **F77:** work under a Status option of the board's own, beyond the five, was on no lane; every open issue not placed is now listed with its Status.
+- **F78:** a job read without a confirmed close (reopened since) still counted; it must now be closed, with a close time.
+- **F80:** a blank milestone title, or one title both open and closed, passed; both now stop the step.
+- **F85 (new):** the rewrite dropped what a malformed card holds up; it keeps it again.
+
 ## Changes
 
 - `skills/task-board/page_html.py`: new, pure: the snapshot's rules (lanes, goals, what each item waits for, short titles) and the HTML.

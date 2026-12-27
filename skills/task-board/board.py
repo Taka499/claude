@@ -781,10 +781,12 @@ def html_parts(items: list, issues: list, closed: list, closed_jobs: dict, repo:
         return found
 
     blocked_by = {number: blockers(number) for number in open_issues}
-    for job in found_jobs:
+    local_blockers = {number: {node.get("number") for node in open_blocker_nodes(open_issues[number], open_numbers,
+                                                                                   repo) if is_local(node, repo)}
+                      for number in open_issues}
+    for job in found_jobs:  # a malformed card, listed with the jobs, keeps what it holds up too
         job["holds_up"] = [(number, open_issues[number].get("url", ""), open_issues[number].get("title", ""))
-                           for number in sorted(open_issues)
-                           if any(n == job["number"] and mine for n, _, _, mine in blocked_by[number])]
+                           for number in sorted(open_issues) if job["number"] in local_blockers[number]]
     running = [dict(found, goal=goal_of(open_issues[found["number"]]),
                     waits_on=[(n, u, t) for n, u, t, mine in blocked_by[found["number"]] if mine])
                for found in work]
@@ -810,9 +812,10 @@ def html_parts(items: list, issues: list, closed: list, closed_jobs: dict, repo:
                                  answers=[closed_jobs[found[0]] for found in answered]))
         else:
             ideas.append(entry(number))
-    for status in (NEEDS_YOU, DONE):  # open work in a column it does not belong in: a hand put it there
-        waiting += [entry(number, waits="status", status=status)
-                    for number in in_status(items, issues, repo, status, pattern, login)]
+    status = statuses(items, repo)
+    placed = {found["number"] for found in found_jobs + running + waiting + ideas}
+    waiting += [entry(number, waits="status", status=status[number])  # Needs you, Done or a board's own option
+                for number in sorted(open_issues) if number not in placed]
 
     done = []
     for issue in closed:
@@ -898,11 +901,14 @@ def copy_name(page: str) -> str:
 
 
 def page_target(root: Path, page: str) -> Path:
-    """The page's real path, which must stay inside the main checkout: OSError otherwise. Every write of the page,
-    the helper's and the restore hook's, goes through here."""
+    """The page's real path, which must stay inside the main checkout and be of the format its name gives:
+    OSError otherwise. Every write of the page, the helper's and the restore hook's, goes through here, so a symlink
+    cannot send a Markdown copy into a file served as HTML, nor the other way."""
     target = (root / page).resolve()
     if not target.is_relative_to(root.resolve()):
         raise OSError(f"the page {page} resolves to {target}, outside {root}")
+    if is_html(page) != is_html(target.name):
+        raise OSError(f"the page {page} resolves to {target}, of the other format")
     return target
 
 
@@ -1064,10 +1070,11 @@ class Board:
         login, found = self.login(), {}
         for number in numbers:
             issue = json.loads(self.gh.run("issue", "view", str(number), "--repo", self.config.repo, "--json",
-                                           "number,body,author,closedAt,comments"))
+                                           "number,body,author,state,closedAt,comments"))
             answer = answer_of(issue.get("comments") or [], login)
-            if answer and is_job(issue, self.config.id_pattern, login):  # one closed by hand was not answered
-                found[number] = (answer, jobs.utc(issue["closedAt"]) if issue.get("closedAt") else None)
+            closed = str(issue.get("state", "")).upper() == "CLOSED" and issue.get("closedAt")
+            if answer and closed and is_job(issue, self.config.id_pattern, login):  # not one closed by hand
+                found[number] = (answer, jobs.utc(issue["closedAt"]))
         return found
 
     def login(self) -> str:
@@ -1314,8 +1321,10 @@ class Board:
                 raise GhError(f"the milestones came back in an unexpected shape: {str(entries)[:200]}")
             for entry in entries:
                 title, state = (entry.get("title"), entry.get("state")) if isinstance(entry, dict) else (None, None)
-                if not isinstance(title, str) or state not in ("open", "closed"):
+                if not isinstance(title, str) or not title.strip() or state not in ("open", "closed"):
                     raise GhError(f"a milestone came back in an unexpected shape: {str(entry)[:200]}")
+                if found.get(title, state) != state:
+                    raise GhError(f"two milestones are called {title!r}, one open and one closed")
                 found[title] = state
             if len(entries) < 100:
                 return found
