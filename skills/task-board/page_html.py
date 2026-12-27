@@ -83,6 +83,7 @@ if(!isNaN(at)){tick();setInterval(tick,30000)}
 })();
 """
 
+LINKABLE = re.compile(r"https://[^\s|()<>\\\"']+")  # https only, and nothing that could end the attribute
 STAMP = re.compile(r'<p id="stamp"([^>]*)>(.*?)</p>', re.S)
 
 
@@ -107,7 +108,7 @@ def short_title(title: str) -> str:
 def number_link(number: int, url: str, title: str = "") -> str:
     """#N, linked to the issue where its URL has the safe shape, with the whole title as its tooltip."""
     tip = f' title="{esc(title)}"' if title else ""
-    if jobs.SAFE_URL.fullmatch(url or ""):
+    if LINKABLE.fullmatch(url or ""):
         return f'<a href="{esc(url)}"{tip}>#{number}</a>'
     return f"<span{tip}>#{number}</span>"
 
@@ -180,6 +181,8 @@ def waits_text(entry: dict, now: datetime) -> tuple:
         return f"after {named(on)}", False
     if kind == "queue":
         return f"{answered(entry, now)}, not queued", True
+    if kind == "status":  # open work in a column it does not belong in
+        return f"open, but in {esc(entry['status'])} on the board", entry["status"] == "Needs you"
     return ("a free slot" if kind == "slot" else "ready"), False
 
 

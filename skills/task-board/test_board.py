@@ -271,7 +271,8 @@ class FakeGh:
             return json.dumps({"number": number, "body": entry.get("body", ""), "author": entry.get("author"),
                                "closedAt": entry.get("closedAt"), "comments": self.comments.get(number, [])})
         if kind == "milestones":
-            return json.dumps(self.milestones)
+            page = int(re.search(r"[?&]page=(\d+)", args[-1]).group(1))
+            return json.dumps(self.milestones[(page - 1) * 100:page * 100])
         if kind == "milestone-create":
             title = variables(args)["title"]
             self.milestones.append({"number": len(self.milestones) + 1, "title": title, "state": "open"})
@@ -1450,7 +1451,6 @@ def closed_local_port() -> int:
     raise unittest.SkipTest(f"something is listening on 127.0.0.1:{port}; not replaying commands into it")
 
 
-@unittest.skipUnless(shutil.which("gh"), "gh is not installed")
 def goal(number: int, title: str) -> dict:
     return {"number": number, "title": title}
 
@@ -1588,6 +1588,90 @@ class HtmlPage(unittest.TestCase):
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 board.parse_args(argv)
 
+    def test_a_blocker_of_another_repository_is_never_taken_for_a_local_job(self):
+        foreign_open = {"number": 9, "state": "OPEN", "url": "https://github.com/x/y/issues/9", "title": "theirs"}
+        foreign_closed = {"number": 6, "state": "CLOSED", "url": "https://github.com/x/y/issues/6", "title": "old"}
+        items = [item(1, "Todo"), item(2, "Triage"), item(9, "Needs you")]
+        issues = [self.work(1, blocked_by=[foreign_open]), self.work(2, blocked_by=[foreign_closed]), self.job(9)]
+        found = self.parts(items, issues, closed_jobs={6: ("A", None)})
+        self.assertEqual([(e["number"], e["waits"], e.get("on")) for e in found["waiting"]],
+                         [(1, "issue", [(9, "https://github.com/x/y/issues/9", "theirs")])])
+        self.assertEqual(found["jobs"][0]["holds_up"], [], "#9 here holds nothing up")
+        self.assertEqual(board.triage_closed_blockers(items, issues, REPO, login="me"), [])
+
+    def test_open_work_in_needs_you_or_done_is_still_shown(self):
+        items = [item(1, "Needs you"), item(2, "Done")]
+        found = self.parts(items, [self.work(1), self.work(2)])
+        self.assertEqual([(e["number"], e["waits"], e["status"]) for e in found["waiting"]],
+                         [(1, "status", "Needs you"), (2, "status", "Done")])
+
+    def test_every_open_issue_is_shown_once(self):
+        statuses = ["Needs you", "Triage", "Todo", "In Progress", "Done", None]
+        items = [item(n, status) for n, status in enumerate(statuses, 1)] + \
+                [item(n, status) for n, status in enumerate(statuses, 11)]
+        issues = [self.work(n) for n in range(1, 7)] + [self.job(n) for n in range(11, 17)] + [self.work(20)]
+        found = self.parts(items, issues)
+        shown = [e["number"] for lane in ("jobs", "running", "waiting", "ideas") for e in found[lane]]
+        self.assertEqual(sorted(shown), sorted(i["number"] for i in issues))
+
+    def test_a_job_closed_without_an_answer_is_not_answered(self):
+        gh = FakeGh(items=[], issues=[])
+        gh.closed = [dict(self.job(6), closedAt="2026-11-01T02:00:00Z"),
+                     dict(self.job(7), closedAt="2026-11-01T02:00:00Z"), dict(self.work(8), closedAt=None)]
+        gh.comments[7] = [comment(f"{board.ANSWER_MARK} A — the user's words", "02:00")]
+        gh.comments[8] = [comment(f"{board.ANSWER_MARK} A — not a job", "02:00")]
+        found = make_board(gh).answered_jobs([6, 7, 8])
+        self.assertEqual(list(found), [7])
+        self.assertEqual(found[7][0], "A")
+
+    def test_milestones_are_read_to_the_last_page_and_checked(self):
+        gh = FakeGh(items=[item(1, "Todo")], issues=[self.work(1)])
+        gh.milestones = [{"number": n, "title": f"m{n}", "state": "open"} for n in range(1, 101)]
+        gh.milestones += [{"number": 101, "title": "Speed", "state": "open"},
+                          {"number": 102, "title": "Old", "state": "closed"}]
+        made = make_board(gh)
+        made.set_goal(1, "Speed", False)
+        self.assertEqual(gh.issues[0]["milestone"]["title"], "Speed")
+        with self.assertRaises(board.Refused):
+            made.set_goal(1, "Old", True)
+        gh.milestones.append({"number": 103, "title": None, "state": "open"})
+        with self.assertRaises(board.GhError):
+            made.set_goal(1, "New", True)
+        self.assertNotIn("milestone-create", gh.kinds())
+
+    def test_only_a_page_named_html_is_html(self):
+        self.assertEqual([board.is_html(name) for name in ("a/b.html", "B.HTML", "b.htm", "b.md", "b")],
+                         [True, True, False, False, False])
+        self.assertEqual((board.copy_name("b.html"), board.copy_name("b.md")), ("page.html", "page.md"))
+
+    def test_switching_to_html_never_puts_the_markdown_copy_in_the_html_page(self):
+        folder = Path(tempfile.mkdtemp())
+        root, state = folder / "repo", folder / "repo" / ".git" / "task-board"
+        state.mkdir(parents=True)
+        (state / "page.md").write_text("Updated 01:00\n- <script>alert(1)</script>\n")
+        (root / ".task-board.json").write_text(json.dumps({"owner": "o", "project": 1, "repo": REPO,
+                                                           "page": "coord/board.html"}))
+        gh = FakeGh(items=[item(1, "Todo")], issues=[self.work(1)], fail_on="issue-closed")
+        self.assertEqual(board.main(["page"], gh=gh, cwd=root, now=self.NOW, paths=(root, state)), 2)
+        self.assertFalse((root / "coord" / "board.html").exists(), "no HTML copy yet: nothing to mark")
+
+    def test_the_period_follows_summer_time(self):
+        import time
+        old = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        try:  # 2026-03-08 is the change: yesterday's midnight is at -05:00, today's time at -04:00
+            start = board.period_start(board.jobs.utc("2026-03-09T12:00:00Z"))
+            self.assertEqual(start.astimezone(board.timezone.utc).isoformat(), "2026-03-08T05:00:00+00:00")
+            start = board.period_start(board.jobs.utc("2026-11-02T12:00:00Z"))  # and back, on 2026-11-01
+            self.assertEqual(start.astimezone(board.timezone.utc).isoformat(), "2026-11-01T04:00:00+00:00")
+        finally:
+            if old is None:
+                del os.environ["TZ"]
+            else:
+                os.environ["TZ"] = old
+            time.tzset()
+
     def test_a_page_named_html_is_drawn_as_html_and_marked_when_out_of_date(self):
         folder = Path(tempfile.mkdtemp())
         root, state = folder / "repo", folder / "repo" / ".git" / "task-board"
@@ -1605,7 +1689,7 @@ class HtmlPage(unittest.TestCase):
         code = board.main(["page"], gh=gh, cwd=root, now=self.NOW, paths=(root, state))
         self.assertEqual(code, 0)
         page = (root / "coord" / "board.html").read_text()
-        self.assertEqual(page, (state / "page.md").read_text())
+        self.assertEqual(page, (state / "page.html").read_text())
         self.assertTrue(page.startswith("<!DOCTYPE html>"))
         self.assertIn("Running · 1 of 2", page)
         self.assertIn(f'<a href="{url(6)}" title="the job">#6</a> answered B', page)
@@ -1616,6 +1700,7 @@ class HtmlPage(unittest.TestCase):
         self.assertIn('<p id="stamp" class="stale"', (root / "coord" / "board.html").read_text())
 
 
+@unittest.skipUnless(shutil.which("gh"), "gh is not installed")
 class ZzRealGhAcceptsEveryCommand(unittest.TestCase):
     """Runs the real gh on every distinct command the tests above produced, with its host pointed at a local port
     confirmed closed and a dummy token. gh checks flags, argument combinations and --json field names before it opens a

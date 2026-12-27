@@ -129,6 +129,19 @@ class Rendering(unittest.TestCase):
         self.assertNotIn('href="javascript', page)
         self.assertEqual(page.count("<script>"), 1, "the page's own script only")
 
+    def test_only_an_https_url_is_linked(self):
+        page = render(parts(ideas=[dict(entry(2), url="http://example.org/2"), entry(3)]))
+        self.assertNotIn('href="http://', page)
+        self.assertIn(f'href="{URL.format(3)}"', page)
+
+    def test_open_work_in_another_column_says_where_it_is(self):
+        page = render(parts(waiting=[entry(1, waits="status", status="Needs you"),
+                                     entry(2, waits="status", status="Done")]))
+        text = re.sub(r"<[^>]+>", "", page)
+        self.assertIn("open, but in Needs you on the board", text)
+        self.assertIn("open, but in Done on the board", text)
+        self.assertEqual(page.count('<div class="card you">'), 1, "the one in Needs you is yours")
+
     def test_empty_lanes_say_so(self):
         page = render(parts())
         for said in ("Nothing waits on you.", "Nothing closed since yesterday.", "Nothing running.", "Nothing queued."):

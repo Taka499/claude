@@ -85,6 +85,7 @@ STATE_DIR = "task-board"  # inside the main checkout's .git: the page's generate
 SEEN = "seen.d"  # in it: when the user last typed, one file for each session
 BLOCKS_TIMEOUT, BLOCKS_MAX_LINES = 30, 30
 GOAL_MAX = 60  # a goal's name heads a card on the HTML page
+MILESTONE_PAGES = 50  # of 100 milestones each: a list that does not end stops the run rather than looping
 LIMIT = "1000"  # gh's list commands default to 30 items
 # The REST version every REST call names. Supported until at least 2028-03-10; `check` warns when GitHub marks it
 # deprecated or stops listing it.
@@ -468,31 +469,46 @@ def blocker_list(issue: dict) -> list:
     return value
 
 
-def closed_blockers(issue: dict) -> list:
-    """(number, url, title) of the blockers GitHub reports as closed."""
+def is_local(blocker: dict, repo: str) -> bool:
+    """Whether a blocker is an issue of this repository: by its URL, as gh gives it, else by its repository field.
+    One that names neither counts as this repository's, as open_blockers counts it."""
+    found = ISSUE_URL.search(blocker.get("url") or "")
+    return (found.group(1) if found else repo_of(blocker)) in ("", repo)
+
+
+def closed_blockers(issue: dict, repo: str) -> list:
+    """(number, url, title) of the blockers of this repository that GitHub reports as closed. One of another
+    repository is left out: its number means nothing here (plan 0059)."""
     return [(blocker.get("number"), blocker.get("url") or "", blocker.get("title") or "")
-            for blocker in blocker_list(issue) if str(blocker.get("state", "")).upper() == "CLOSED"]
+            for blocker in blocker_list(issue)
+            if str(blocker.get("state", "")).upper() == "CLOSED" and is_local(blocker, repo)]
 
 
-def open_blockers(issue: dict, open_numbers: set, repo: str) -> list:
-    """Numbers of the blockers still open. gh's `blockedBy` may come as a list or as {"nodes": [...]}. A blocker
-    with a state is open if that state is OPEN, closed if CLOSED, and any other state stops the run: an unknown
-    state must not let blocked work look ready. One without a state is open if it is among this repository's open
-    issues, and also when it cannot be placed (no number, or another repository): in doubt, nothing starts early."""
+def open_blocker_nodes(issue: dict, open_numbers: set, repo: str) -> list:
+    """The blockers still open, as gh gives them. A blocker with a state is open if that state is OPEN, closed if
+    CLOSED, and any other state stops the run: an unknown state must not let blocked work look ready. One without a
+    state is open if it is among this repository's open issues, and also when it cannot be placed (no number, or
+    another repository): in doubt, nothing starts early."""
     blockers = []
     for blocker in blocker_list(issue):
         number = blocker.get("number")
         state = str(blocker.get("state", "")).upper()
         if state:
             if state == "OPEN":
-                blockers.append(number)
+                blockers.append(blocker)
             elif state != "CLOSED":
                 raise GhError(f"blocker {number!r} has an unknown state {blocker.get('state')!r}")
             continue
         elsewhere = repo_of(blocker) not in ("", repo)
         if number is None or elsewhere or number in open_numbers:
-            blockers.append(number)
+            blockers.append(blocker)
     return blockers
+
+
+def open_blockers(issue: dict, open_numbers: set, repo: str) -> list:
+    """Numbers of the blockers still open (open_blocker_nodes). gh's `blockedBy` may come as a list or as
+    {"nodes": [...]}."""
+    return [blocker.get("number") for blocker in open_blocker_nodes(issue, open_numbers, repo)]
 
 
 def missing_from_board(items: list, issues: list, repo: str) -> list:
@@ -695,8 +711,9 @@ def goal_order(issues: list) -> list:
 
 def period_start(now: datetime) -> datetime:
     """00:00 yesterday, local time: the start of the period the HTML page's Done and its log cover (plan 0059 D5)."""
-    local = now.astimezone()
-    return (local - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    local = datetime.fromtimestamp(now.timestamp())  # naive local wall-clock time
+    start = (local - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return start.astimezone()  # with the UTC offset of that day, which a change of summer time can make differ
 
 
 def statuses(items: list, repo: str) -> dict:
@@ -731,62 +748,71 @@ def triage_closed_blockers(items: list, issues: list, repo: str, pattern: str = 
     work whose job was answered but that nobody queued (plan 0059 D7)."""
     open_issues = {issue["number"]: issue for issue in issues}
     return sorted({number for triaged in in_status(items, issues, repo, TRIAGE, pattern, login)
-                   for number, _, _ in closed_blockers(open_issues[triaged]) if number is not None})
+                   for number, _, _ in closed_blockers(open_issues[triaged], repo) if number is not None})
 
 
 def html_parts(items: list, issues: list, closed: list, closed_jobs: dict, repo: str, priorities,
                priority_of: dict, slots, since: datetime, pattern: str = jobs.DEFAULT_ID_PATTERN,
                login: str | None = None) -> dict:
-    """What the HTML page shows, as page_html.render takes it (plan 0059).
+    """What the HTML page shows, as page_html.render takes it (plan 0059). Every open issue is in one place: a job
+    or a malformed one under Needs you, work under Running, Waiting or the ideas.
     `issues`: the open issues; `closed`: issues closed since about `since`, with closedAt, stateReason and body;
-    `closed_jobs`: those of the Triage work's closed blockers that are jobs, number -> (answer or None, closed at);
-    `priority_of`: each Todo issue's Priority,
-    or "" for none; `slots`: how many issues may run at once, or None."""
+    `closed_jobs`: those of the Triage work's closed blockers that are jobs closed by an answer, number -> (answer,
+    closed at); `priority_of`: each Todo issue's Priority, or "" for none; `slots`: how many issues may run at once,
+    or None. A blocker of another repository is shown by its own URL and title, and never taken for a local job."""
     found_jobs, work = page_parts(items, issues, repo, pattern, login)
     open_issues = {issue["number"]: issue for issue in issues}
     open_numbers = set(open_issues)
     job_numbers = {number for number, issue in open_issues.items() if is_job(issue, pattern, login)}
-
-    def ref(number):
-        issue = open_issues.get(number) or {}
-        return number, issue.get("url", ""), issue.get("title", "")
 
     def entry(number, **more):
         issue = open_issues[number]
         return dict(number=number, title=issue.get("title", ""), url=issue.get("url", ""), goal=goal_of(issue),
                     **more)
 
+    def blockers(number):
+        """(number, url, title, whether it is a job of this repository) of each open blocker of an open issue."""
+        found = []
+        for node in open_blocker_nodes(open_issues[number], open_numbers, repo):
+            local = is_local(node, repo)
+            here = open_issues.get(node.get("number"), {}) if local else {}
+            found.append((node.get("number"), node.get("url") or here.get("url", ""),
+                          node.get("title") or here.get("title", ""), local and node.get("number") in job_numbers))
+        return found
+
+    blocked_by = {number: blockers(number) for number in open_issues}
     for job in found_jobs:
-        job["holds_up"] = [ref(number) for number, _ in job["holds_up"]]
-    running = []
-    for found in work:
-        blockers = open_blockers(open_issues[found["number"]], open_numbers, repo)
-        running.append(dict(found, goal=goal_of(open_issues[found["number"]]),
-                            waits_on=[ref(number) for number in blockers if number in job_numbers]))
+        job["holds_up"] = [(number, open_issues[number].get("url", ""), open_issues[number].get("title", ""))
+                           for number in sorted(open_issues)
+                           if any(n == job["number"] and mine for n, _, _, mine in blocked_by[number])]
+    running = [dict(found, goal=goal_of(open_issues[found["number"]]),
+                    waits_on=[(n, u, t) for n, u, t, mine in blocked_by[found["number"]] if mine])
+               for found in work]
 
     rank = {priority: index for index, priority in enumerate(priorities)}
     default = priorities[len(priorities) // 2]
     todo = sorted(in_status(items, issues, repo, TODO, pattern, login),
                   key=lambda number: (rank.get(priority_of.get(number) or default, len(priorities)),
                                       open_issues[number].get("createdAt", ""), number))
-    blockers_of = {number: open_blockers(open_issues[number], open_numbers, repo) for number in todo}
     free = "ready" if slots is None or len(running) < slots else "slot"
     waiting = [entry(number, order=index, waits=free)
-               for index, number in enumerate([n for n in todo if not blockers_of[n]], 1)]
-    for number in (n for n in todo if blockers_of[n]):
-        yours = [ref(blocker) for blocker in blockers_of[number] if blocker in job_numbers]
+               for index, number in enumerate([n for n in todo if not blocked_by[n]], 1)]
+    for number in (n for n in todo if blocked_by[n]):
+        yours = [(n, u, t) for n, u, t, mine in blocked_by[number] if mine]
         waiting.append(entry(number, waits="you", on=yours) if yours else
-                       entry(number, waits="issue", on=[ref(blocker) for blocker in blockers_of[number]]))
+                       entry(number, waits="issue", on=[(n, u, t) for n, u, t, _ in blocked_by[number]]))
 
     ideas = []
     for number in in_status(items, issues, repo, TRIAGE, pattern, login):
-        blockers = open_blockers(open_issues[number], open_numbers, repo)
-        answered = [found for found in closed_blockers(open_issues[number]) if found[0] in closed_jobs]
-        if answered and not any(blocker in job_numbers for blocker in blockers):
+        answered = [found for found in closed_blockers(open_issues[number], repo) if found[0] in closed_jobs]
+        if answered and not any(mine for _, _, _, mine in blocked_by[number]):
             waiting.append(entry(number, waits="queue", on=answered,
                                  answers=[closed_jobs[found[0]] for found in answered]))
         else:
             ideas.append(entry(number))
+    for status in (NEEDS_YOU, DONE):  # open work in a column it does not belong in: a hand put it there
+        waiting += [entry(number, waits="status", status=status)
+                    for number in in_status(items, issues, repo, status, pattern, login)]
 
     done = []
     for issue in closed:
@@ -854,9 +880,21 @@ def write_page(root: Path, state: Path, page: str, text: str) -> Path:
     first, the page's own write never reads as a hand edit. The page's real path must stay inside the main
     checkout, so a symlinked folder cannot send the write elsewhere."""
     target = page_target(root, page)
-    write_atomically(state / "page.md", text)
+    write_atomically(state / copy_name(page), text)
     write_atomically(target, text)
     return target
+
+
+def is_html(page: str) -> bool:
+    """A page named .html is drawn as HTML (plan 0059 D1); any other as Markdown, as before."""
+    return Path(page).suffix.lower() == ".html"
+
+
+def copy_name(page: str) -> str:
+    """The name of the drawn copy in .git/task-board: one for each format, so that after a project switches its page
+    from Markdown to HTML, neither the out-of-date mark nor the restore hook can put the old Markdown copy, whose
+    text is not escaped for HTML, into the HTML page."""
+    return "page.html" if is_html(page) else "page.md"
 
 
 def page_target(root: Path, page: str) -> Path:
@@ -1021,15 +1059,15 @@ class Board:
                                       "number,title,url,closedAt,stateReason,milestone,body,author"))
 
     def answered_jobs(self, numbers: list) -> dict:
-        """Of these closed issues, read one by one, the jobs for the user: number -> (the answer that closed it, or
-        None; when it closed)."""
+        """Of these closed issues, read one by one, the jobs for the user closed by an answer: number -> (the
+        answer, when it closed)."""
         login, found = self.login(), {}
         for number in numbers:
             issue = json.loads(self.gh.run("issue", "view", str(number), "--repo", self.config.repo, "--json",
                                            "number,body,author,closedAt,comments"))
-            if is_job(issue, self.config.id_pattern, login):
-                closed = jobs.utc(issue["closedAt"]) if issue.get("closedAt") else None
-                found[number] = (answer_of(issue.get("comments") or [], login), closed)
+            answer = answer_of(issue.get("comments") or [], login)
+            if answer and is_job(issue, self.config.id_pattern, login):  # one closed by hand was not answered
+                found[number] = (answer, jobs.utc(issue["closedAt"]) if issue.get("closedAt") else None)
         return found
 
     def login(self) -> str:
@@ -1255,10 +1293,7 @@ class Board:
             jobs.check_line("the goal", name, self.config.id_pattern, GOAL_MAX)
         except jobs.Invalid as error:
             raise BoardError(str(error)) from None
-        milestones = json.loads(self.rest(f"repos/{self.config.repo}/milestones?state=all&per_page=100"))
-        if not isinstance(milestones, list):
-            raise GhError(f"the milestones came back in an unexpected shape: {str(milestones)[:200]}")
-        found = {entry.get("title"): str(entry.get("state", "")).lower() for entry in milestones}
+        found = self.milestones()
         if found.get(name) == "open":
             return
         if name in found:
@@ -1267,6 +1302,26 @@ class Board:
             names = ", ".join(sorted(title for title, state in found.items() if state == "open")) or "none yet"
             raise BoardError(f"no goal is called {name!r} (open goals: {names}); add --new to start it")
         self.rest(f"repos/{self.config.repo}/milestones", "--method", "POST", "-f", f"title={name}")
+
+    def milestones(self) -> dict:
+        """Every milestone of the repository, open and closed, title -> "open" or "closed", read page by page. An
+        entry without a title or a known state stops the run: an incomplete list could let --new make a second
+        milestone of a name already taken."""
+        found, page = {}, 1
+        while True:
+            entries = json.loads(self.rest(f"repos/{self.config.repo}/milestones?state=all&per_page=100&page={page}"))
+            if not isinstance(entries, list):
+                raise GhError(f"the milestones came back in an unexpected shape: {str(entries)[:200]}")
+            for entry in entries:
+                title, state = (entry.get("title"), entry.get("state")) if isinstance(entry, dict) else (None, None)
+                if not isinstance(title, str) or state not in ("open", "closed"):
+                    raise GhError(f"a milestone came back in an unexpected shape: {str(entry)[:200]}")
+                found[title] = state
+            if len(entries) < 100:
+                return found
+            if page >= MILESTONE_PAGES:
+                raise GhError(f"more than {100 * MILESTONE_PAGES} milestones: not read to the end")
+            page += 1
 
     def set_goal(self, number: int, name: str | None, new: bool) -> None:
         """Set an open issue's goal, or take it away with None."""
@@ -1586,9 +1641,6 @@ def run_blocks(root: Path, command: tuple) -> list:
     return lines
 
 
-def is_html(page: str) -> bool:
-    """A page named .html or .htm is drawn as HTML (plan 0059 D1); any other as Markdown."""
-    return Path(page).suffix.lower() in (".html", ".htm")
 
 
 def draw(board: Board, root: Path, state: Path, now: datetime) -> Path:
@@ -1617,7 +1669,7 @@ def mark_page_stale(board: Board, root: Path, state: Path, now: datetime) -> Non
     """Keep the last page drawn, its first line saying since when it is out of date."""
     try:
         mark = page_html.mark_stale if is_html(board.config.page) else jobs.mark_stale
-        write_page(root, state, board.config.page, mark((state / "page.md").read_text(encoding="utf-8"), now,
+        write_page(root, state, board.config.page, mark((state / copy_name(board.config.page)).read_text(encoding="utf-8"), now,
                                                         "the board could not be read"))
     except OSError:
         pass

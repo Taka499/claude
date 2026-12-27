@@ -15,7 +15,7 @@ The Markdown page's faults, from the issue:
 
 ## Decisions
 
-- **D1. The format follows the page's name.** A `page` ending in `.html` is drawn as HTML; any other stays the Markdown page, unchanged, so a project that uses it now keeps it until it switches. The hooks, the drawn copy in `.git/task-board/` and the out-of-date mark work for both.
+- **D1. The format follows the page's name.** A `page` ending in `.html` is drawn as HTML; any other, `.htm` included, stays the Markdown page, unchanged, so a project that uses it now keeps it until it switches. The hooks and the out-of-date mark work for both. The drawn copy in `.git/task-board/` is kept per format (`page.md`, `page.html`): with one copy, a project that switched and whose first HTML draw failed would get its Markdown copy, whose titles are not escaped for HTML, marked stale or restored into the HTML page (Codex R35, F75).
 - **D2. A goal is a GitHub milestone,** one per issue, native to the issue, shown on the board and settable on GitHub by hand. `file --goal NAME` sets it as an issue is filed; `goal N --name NAME` sets it on an open issue later, on the user's ask or on an issue the session filed or claimed, never on a stranger's issue. A name no milestone has is refused unless `--new` is given, so a typo does not start a second goal. An issue without one is listed under "No goal", last.
 - **D3. Short titles are cut from the title,** not written a second time: the part before the first ` — `, `: ` or ` (`, where that leaves at least 12 characters, then at most 48 characters, cut at a word with "…". The whole title is the card's tooltip, and its number links to the issue. A job's question is shown whole: it is already one line of at most 120 characters.
 - **D4. The pane.** MulmoTerminal's Files pane shows an `.html` file in its Preview and reloads it within about a second of a change on disk (MulmoTerminal 17.5.2, its guide's `features.md`). The helper redraws the page on every write step and in the main checkout's Stop hook, so the page needs no refresh of its own. The Preview runs scripts in an opaque origin (`sandbox="allow-scripts"`), where `localStorage` throws: the chosen view is kept in `localStorage` where it works, else in `window.name`, which survives a reload of the same frame. A script turns `Updated HH:MM` into `Updated HH:MM, n min ago`, so a page that stopped being drawn shows its age.
@@ -26,6 +26,20 @@ The Markdown page's faults, from the issue:
 - **D9. Needs you, on top in both views:** one card per job, oldest first: the question, the options in one line each with the recommended one marked, what to type, what it holds up and how long it has waited. A malformed block is a card saying so. The warning above 7 open jobs stays.
 - **D10. Ideas in Triage:** one closed line with their count; opened, their short titles.
 - **D11. Views.** B, three lanes (Done, Running, Waiting), is the default; A, by goal, is one click away, each goal with what is running, next, waiting and done. Light and dark follow the system.
+
+## Codex review (2026-12-28)
+
+Round R35 on the whole branch: CHANGES REQUESTED, ten findings, the sandbox held. Each P1 and P2 was reproduced and fixed, with a test that a breakage turns red:
+- **F75 (P1):** one drawn copy for both formats; now one per format (D1).
+- **F76:** a link took `http://` too; now `https://` only, and nothing that could end the attribute.
+- **F77:** open work in Needs you (put there by hand) or Done (reopened) was on no lane; now under Waiting, saying where it is. A test checks that every open issue is shown once.
+- **F78:** a job closed by hand read as answered; now only one closed by the helper's answer.
+- **F79:** a blocker of another repository was taken by its number for a local issue or job; now it keeps its own link and title, and only this repository's closed blockers are read.
+- **F80:** milestones were read from one page of 100, and an entry without a title or state passed; now every page is read, and such an entry stops the step before anything is made.
+- **F81:** `.htm` was drawn as HTML; now only `.html` (D1).
+- **F82:** 00:00 yesterday took today's UTC offset, an hour off across a change of summer time; now that day's own.
+- **F83:** the real-gh acceptance test's `skipUnless` had come to decorate a test helper.
+- **F84 (P3), left:** the page's script assumes its own two views and buttons, which the page always has.
 
 ## Changes
 

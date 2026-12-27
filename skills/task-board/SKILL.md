@@ -137,7 +137,7 @@ A project whose `.task-board.json` names a `page` gets one generated page. A pag
 - **Three lanes, the default view:**
   - **Done since yesterday:** issues closed as completed since 00:00 yesterday, local time, jobs left out, grouped by goal. It no longer empties when the user types.
   - **Running:** the In Progress work, "n of N" where `.task-board.json` sets `slots`, each with its progress, or that it waits for you.
-  - **Waiting, in order:** Todo with no open blocker in `ready`'s order, numbered, then blocked Todo. Each says what it waits for: you (a job), another issue, a free slot, or nothing ("ready"). Work in Triage whose blocking job was answered is listed last, marked, as "answered, not queued", so an answer nobody acted on shows.
+  - **Waiting, in order:** Todo with no open blocker in `ready`'s order, numbered, then blocked Todo. Each says what it waits for: you (a job), another issue, a free slot, or nothing ("ready"). Work in Triage whose blocking job was closed by an answer is listed after them, marked, as "answered, not queued", so an answer nobody acted on shows; then open work that a hand put in Needs you or Done, saying where it is. Every open issue is on the page once. A blocker of another repository is shown by its own link and title, never taken for a job here.
 - **By goal, one click away:** each goal with what is running, next, waiting and done. The chosen view is kept across redraws.
 - **Closed lines below:** the ideas in Triage, with their count; the log of answers, merges, calls and findings since 00:00 yesterday; and the output of `page_blocks`, under "From the project, not from the board".
 - **Card titles** are cut from the issue's title, before its first ` — `, `: ` or ` (`, and to at most 48 characters; the whole title is the tooltip.
@@ -154,7 +154,7 @@ MulmoTerminal's Files pane shows the page in its Preview and reloads it within a
 - **The first line** reads `Updated HH:MM`, or `Out of date since HH:MM: …` when the board could not be read.
 - **Its settings** come from the main checkout's own `.task-board.json`.
 
-**The page is never the record:** it is drawn from the board, and the helper keeps the copy it drew in the main checkout's `.git/task-board/`. The hooks below put back any other change to the page, however it was made, and log it. `check` counts those catches, since each is a sign of a missing helper command. One change goes unlogged: one that lands in the instant between the helper's two writes (its copy, then the page) is overwritten by the helper's own write, so the page is still right, but nothing records the edit.
+**The page is never the record:** it is drawn from the board, and the helper keeps the copy it drew in the main checkout's `.git/task-board/`, one for each format (`page.md`, `page.html`), so a project that switches to HTML never gets its old Markdown copy put back into the HTML page. The hooks below put back any other change to the page, however it was made, and log it. `check` counts those catches, since each is a sign of a missing helper command. One change goes unlogged: one that lands in the instant between the helper's two writes (its copy, then the page) is overwritten by the helper's own write, so the page is still right, but nothing records the edit.
 
 **A project wires the hooks** in its `.claude/settings.json`:
 ```json
