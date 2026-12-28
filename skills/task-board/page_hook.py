@@ -106,7 +106,7 @@ def main(argv: list, stdin: str, cwd: Path | None = None, now: datetime | None =
         event = given.get("hook_event_name", "")
         if event == "FileChanged" and Path(given.get("file_path") or "").resolve() != page.resolve():
             return 0
-        if restore(page, state / "page.md"):
+        if restore(page, state / board.copy_name(page.name)):
             try:
                 with open(state / "restores.log", "a", encoding="utf-8") as log:
                     log.write(f"{now.isoformat()}\t{event or 'restore'}\t{page}\n")

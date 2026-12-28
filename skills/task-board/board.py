@@ -23,6 +23,8 @@ Usage:
                                      open job for the user in Needs you, labelled needs-you: plan 0039)
     python3 -I board.py ready [--json]
     python3 -I board.py file (--triage | --todo [--priority NAME]) --title TITLE [--body BODY] [--blocked-by 3,7]
+                             [--goal NAME [--new]]
+    python3 -I board.py goal N (--name NAME [--new] | --none)  (an issue's goal: a milestone, plan 0059)
     python3 -I board.py queue N [--priority NAME]               (on the user's ask or standing permission: Triage is their gate)
     python3 -I board.py claim N --branch BRANCH [--worktree PATH]
     python3 -I board.py release N --branch BRANCH --reason TEXT
@@ -34,7 +36,8 @@ Usage:
     python3 -I board.py holder N                                (OWNER/REPO#N, and the branch that holds the claim)
     python3 -I board.py progress N --branch BRANCH --goal TEXT --step S --of M --now TEXT --next TEXT
     python3 -I board.py note N (--decided | --finding) --text TEXT
-    python3 -I board.py page                                    (draw the attention page, where .task-board.json names one)
+    python3 -I board.py page                                    (draw the attention page, where .task-board.json names one:
+                                                                 HTML for a page ending in .html, plan 0059)
 Exit status: 0 done, 1 bad usage or configuration, 2 gh failed or answered in an unexpected shape, 3 refused (wrong
 state, or another session's claim).
 Tests: python3 -m unittest discover -s skills/task-board
@@ -56,6 +59,7 @@ from pathlib import Path
 # -I leaves this file's folder off sys.path; jobs.py sits beside it.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import jobs  # noqa: E402  (after the path line above)
+import page_html  # noqa: E402
 
 CONFIG_FILE = ".task-board.json"
 STATUS_FIELD, PRIORITY_FIELD = "Status", "Priority"
@@ -80,6 +84,8 @@ EVENT_MARKS = ((ANSWER_MARK, "answered"), (DONE_MARK, "done"), (NOTE_MARKS["deci
 STATE_DIR = "task-board"  # inside the main checkout's .git: the page's generated copy, the last-seen stamp, the log
 SEEN = "seen.d"  # in it: when the user last typed, one file for each session
 BLOCKS_TIMEOUT, BLOCKS_MAX_LINES = 30, 30
+GOAL_MAX = 60  # a goal's name heads a card on the HTML page
+MILESTONE_PAGES = 50  # of 100 milestones each: a list that does not end stops the run rather than looping
 LIMIT = "1000"  # gh's list commands default to 30 items
 # The REST version every REST call names. Supported until at least 2028-03-10; `check` warns when GitHub marks it
 # deprecated or stops listing it.
@@ -169,6 +175,7 @@ class Config:
     page: str | None = None  # the attention page, relative to the main checkout's root (plan 0036)
     page_blocks: tuple = ()  # a command, run from that root, whose output the page shows after Needs you
     id_pattern: str = jobs.DEFAULT_ID_PATTERN  # what counts as an internal ID that needs a plain explanation
+    slots: int | None = None  # how many issues may run at once, which the HTML page's Running shows (plan 0059)
 
 
 @dataclass(frozen=True)
@@ -209,6 +216,9 @@ def parse_config(text: str) -> Config:
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", config.repo):
         raise BoardError(f"{CONFIG_FILE}: repo must be owner/name, not {config.repo!r}")
     page, blocks, pattern = data.get("page"), data.get("page_blocks", []), data.get("id_pattern")
+    slots = data.get("slots")
+    if slots is not None and (isinstance(slots, bool) or not isinstance(slots, int) or slots < 1):
+        raise BoardError(f"{CONFIG_FILE}: slots must be a whole number of 1 or more, not {slots!r}")
     if page is not None and (not isinstance(page, str) or not page or Path(page).is_absolute()
                              or ".." in Path(page).parts):
         raise BoardError(f"{CONFIG_FILE}: page must be a path inside the repository, not {page!r}")
@@ -219,7 +229,8 @@ def parse_config(text: str) -> Config:
             re.compile(pattern)
         except (re.error, TypeError) as error:
             raise BoardError(f"{CONFIG_FILE}: id_pattern is not a regular expression: {error}") from None
-    return replace(config, page=page, page_blocks=tuple(blocks), id_pattern=pattern or jobs.DEFAULT_ID_PATTERN)
+    return replace(config, page=page, page_blocks=tuple(blocks), id_pattern=pattern or jobs.DEFAULT_ID_PATTERN,
+                   slots=slots)
 
 
 def graphql_data(response_json: str) -> dict:
@@ -445,11 +456,9 @@ def item_for(items: list, number: int, repo: str):
     return None
 
 
-def open_blockers(issue: dict, open_numbers: set, repo: str) -> list:
-    """Numbers of the blockers still open. gh's `blockedBy` may come as a list or as {"nodes": [...]}. A blocker
-    with a state is open if that state is OPEN, closed if CLOSED, and any other state stops the run: an unknown
-    state must not let blocked work look ready. One without a state is open if it is among this repository's open
-    issues, and also when it cannot be placed (no number, or another repository): in doubt, nothing starts early."""
+def blocker_list(issue: dict) -> list:
+    """An issue's blockers as gh gives them, open and closed. gh's `blockedBy` may come as a list or as
+    {"nodes": [...]}; absent, or in another shape, stops the run, since it would read as "no blockers"."""
     if "blockedBy" not in issue:  # absent would read as "no blockers" and let blocked work look ready
         raise GhError(f"issue {issue.get('number')!r} came back without blockedBy")
     value = issue["blockedBy"]
@@ -457,20 +466,49 @@ def open_blockers(issue: dict, open_numbers: set, repo: str) -> list:
         value = value.get("nodes")
     if not isinstance(value, list):
         raise GhError(f"issue {issue.get('number')!r} has blockedBy of an unexpected shape: {issue['blockedBy']!r}")
+    return value
+
+
+def is_local(blocker: dict, repo: str) -> bool:
+    """Whether a blocker is an issue of this repository: by its URL, as gh gives it, else by its repository field.
+    One that names neither counts as this repository's, as open_blockers counts it."""
+    found = ISSUE_URL.search(blocker.get("url") or "")
+    return (found.group(1) if found else repo_of(blocker)) in ("", repo)
+
+
+def closed_blockers(issue: dict, repo: str) -> list:
+    """(number, url, title) of the blockers of this repository that GitHub reports as closed. One of another
+    repository is left out: its number means nothing here (plan 0059)."""
+    return [(blocker.get("number"), blocker.get("url") or "", blocker.get("title") or "")
+            for blocker in blocker_list(issue)
+            if str(blocker.get("state", "")).upper() == "CLOSED" and is_local(blocker, repo)]
+
+
+def open_blocker_nodes(issue: dict, open_numbers: set, repo: str) -> list:
+    """The blockers still open, as gh gives them. A blocker with a state is open if that state is OPEN, closed if
+    CLOSED, and any other state stops the run: an unknown state must not let blocked work look ready. One without a
+    state is open if it is among this repository's open issues, and also when it cannot be placed (no number, or
+    another repository): in doubt, nothing starts early."""
     blockers = []
-    for blocker in value:
+    for blocker in blocker_list(issue):
         number = blocker.get("number")
         state = str(blocker.get("state", "")).upper()
         if state:
             if state == "OPEN":
-                blockers.append(number)
+                blockers.append(blocker)
             elif state != "CLOSED":
                 raise GhError(f"blocker {number!r} has an unknown state {blocker.get('state')!r}")
             continue
         elsewhere = repo_of(blocker) not in ("", repo)
         if number is None or elsewhere or number in open_numbers:
-            blockers.append(number)
+            blockers.append(blocker)
     return blockers
+
+
+def open_blockers(issue: dict, open_numbers: set, repo: str) -> list:
+    """Numbers of the blockers still open (open_blocker_nodes). gh's `blockedBy` may come as a list or as
+    {"nodes": [...]}."""
+    return [blocker.get("number") for blocker in open_blocker_nodes(issue, open_numbers, repo)]
 
 
 def missing_from_board(items: list, issues: list, repo: str) -> list:
@@ -652,6 +690,146 @@ def events(issues: list, login: str) -> list:
     return found
 
 
+def goal_of(issue: dict):
+    """An issue's goal: the title of its GitHub milestone, or None for none (plan 0059 D2)."""
+    milestone = issue.get("milestone")
+    if not milestone:
+        return None
+    if not isinstance(milestone, dict) or not isinstance(milestone.get("title"), str):
+        raise GhError(f"issue {issue.get('number')!r} has a milestone of an unexpected shape: {milestone!r}")
+    return milestone["title"] or None
+
+
+def goal_order(issues: list) -> list:
+    """The goals' titles in their milestones' order, by number: the order they were made in."""
+    seen = {}
+    for issue in issues:
+        if goal_of(issue):
+            seen.setdefault(issue["milestone"]["title"], issue["milestone"].get("number") or 0)
+    return sorted(seen, key=lambda title: (seen[title], title))
+
+
+def period_start(now: datetime) -> datetime:
+    """00:00 yesterday, local time: the start of the period the HTML page's Done and its log cover (plan 0059 D5)."""
+    local = datetime.fromtimestamp(now.timestamp())  # naive local wall-clock time
+    start = (local - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return start.astimezone()  # with the UTC offset of that day, which a change of summer time can make differ
+
+
+def statuses(items: list, repo: str) -> dict:
+    """Issue number -> Status of this repository's issues on the board."""
+    return {item["content"]["number"]: status_of(item) for item in items
+            if item["content"]["type"] == "Issue" and repo_of(item["content"]) == repo}
+
+
+def work_issues(issues: list, pattern: str, login: str | None) -> dict:
+    """The open issues that are work: neither a job nor an issue whose block is malformed, which the page lists
+    with the jobs."""
+    found = {}
+    for issue in issues:
+        data, error = block_of(issue, pattern, login)
+        if not error and not (data and data["kind"] in jobs.JOB_KINDS):
+            found[issue["number"]] = issue
+    return found
+
+
+def in_status(items: list, issues: list, repo: str, wanted: str, pattern: str = jobs.DEFAULT_ID_PATTERN,
+              login: str | None = None) -> list:
+    """Numbers of the open work issues in Status `wanted`, lowest first. An open issue missing from the board counts
+    as Triage, where `sync` puts it."""
+    status = statuses(items, repo)
+    return sorted(number for number in work_issues(issues, pattern, login)
+                  if status.get(number, TRIAGE) == wanted)
+
+
+def triage_closed_blockers(items: list, issues: list, repo: str, pattern: str = jobs.DEFAULT_ID_PATTERN,
+                           login: str | None = None) -> list:
+    """Numbers of the closed blockers of the work in Triage, lowest first: the page asks which are jobs, to show
+    work whose job was answered but that nobody queued (plan 0059 D7)."""
+    open_issues = {issue["number"]: issue for issue in issues}
+    return sorted({number for triaged in in_status(items, issues, repo, TRIAGE, pattern, login)
+                   for number, _, _ in closed_blockers(open_issues[triaged], repo) if number is not None})
+
+
+def html_parts(items: list, issues: list, closed: list, closed_jobs: dict, repo: str, priorities,
+               priority_of: dict, slots, since: datetime, pattern: str = jobs.DEFAULT_ID_PATTERN,
+               login: str | None = None) -> dict:
+    """What the HTML page shows, as page_html.render takes it (plan 0059). Every open issue is in one place: a job
+    or a malformed one under Needs you, work under Running, Waiting or the ideas.
+    `issues`: the open issues; `closed`: issues closed since about `since`, with closedAt, stateReason and body;
+    `closed_jobs`: those of the Triage work's closed blockers that are jobs closed by an answer, number -> (answer,
+    closed at); `priority_of`: each Todo issue's Priority, or "" for none; `slots`: how many issues may run at once,
+    or None. A blocker of another repository is shown by its own URL and title, and never taken for a local job."""
+    found_jobs, work = page_parts(items, issues, repo, pattern, login)
+    open_issues = {issue["number"]: issue for issue in issues}
+    open_numbers = set(open_issues)
+    job_numbers = {number for number, issue in open_issues.items() if is_job(issue, pattern, login)}
+
+    def entry(number, **more):
+        issue = open_issues[number]
+        return dict(number=number, title=issue.get("title", ""), url=issue.get("url", ""), goal=goal_of(issue),
+                    **more)
+
+    def blockers(number):
+        """(number, url, title, whether it is a job of this repository) of each open blocker of an open issue."""
+        found = []
+        for node in open_blocker_nodes(open_issues[number], open_numbers, repo):
+            local = is_local(node, repo)
+            here = open_issues.get(node.get("number"), {}) if local else {}
+            found.append((node.get("number"), node.get("url") or here.get("url", ""),
+                          node.get("title") or here.get("title", ""), local and node.get("number") in job_numbers))
+        return found
+
+    blocked_by = {number: blockers(number) for number in open_issues}
+    local_blockers = {number: {node.get("number") for node in open_blocker_nodes(open_issues[number], open_numbers,
+                                                                                   repo) if is_local(node, repo)}
+                      for number in open_issues}
+    for job in found_jobs:  # a malformed card, listed with the jobs, keeps what it holds up too
+        job["holds_up"] = [(number, open_issues[number].get("url", ""), open_issues[number].get("title", ""))
+                           for number in sorted(open_issues) if job["number"] in local_blockers[number]]
+    running = [dict(found, goal=goal_of(open_issues[found["number"]]),
+                    waits_on=[(n, u, t) for n, u, t, mine in blocked_by[found["number"]] if mine])
+               for found in work]
+
+    rank = {priority: index for index, priority in enumerate(priorities)}
+    default = priorities[len(priorities) // 2]
+    todo = sorted(in_status(items, issues, repo, TODO, pattern, login),
+                  key=lambda number: (rank.get(priority_of.get(number) or default, len(priorities)),
+                                      open_issues[number].get("createdAt", ""), number))
+    free = "ready" if slots is None or len(running) < slots else "slot"
+    waiting = [entry(number, order=index, waits=free)
+               for index, number in enumerate([n for n in todo if not blocked_by[n]], 1)]
+    for number in (n for n in todo if blocked_by[n]):
+        yours = [(n, u, t) for n, u, t, mine in blocked_by[number] if mine]
+        waiting.append(entry(number, waits="you", on=yours) if yours else
+                       entry(number, waits="issue", on=[(n, u, t) for n, u, t, _ in blocked_by[number]]))
+
+    ideas = []
+    for number in in_status(items, issues, repo, TRIAGE, pattern, login):
+        answered = [found for found in closed_blockers(open_issues[number], repo) if found[0] in closed_jobs]
+        if answered and not any(mine for _, _, _, mine in blocked_by[number]):
+            waiting.append(entry(number, waits="queue", on=answered,
+                                 answers=[closed_jobs[found[0]] for found in answered]))
+        else:
+            ideas.append(entry(number))
+    status = statuses(items, repo)
+    placed = {found["number"] for found in found_jobs + running + waiting + ideas}
+    waiting += [entry(number, waits="status", status=status[number])  # Needs you, Done or a board's own option
+                for number in sorted(open_issues) if number not in placed]
+
+    done = []
+    for issue in closed:
+        at = jobs.utc(issue["closedAt"]) if issue.get("closedAt") else None
+        if at is None or at < since or str(issue.get("stateReason") or "").upper() != "COMPLETED" \
+                or is_job(issue, pattern, login):
+            continue
+        done.append(dict(number=issue["number"], title=issue.get("title", ""), url=issue.get("url", ""),
+                         goal=goal_of(issue), closed=at))
+    done.sort(key=lambda found: (found["closed"], found["number"]), reverse=True)
+    return {"jobs": found_jobs, "running": running, "waiting": waiting, "done": done, "ideas": ideas,
+            "slots": slots, "goals": goal_order(list(issues) + list(closed))}
+
+
 def answer_of(comments: list, login: str):
     """The answer that closed a job, from this account's latest answer comment, or None."""
     answer = None
@@ -705,17 +883,32 @@ def write_page(root: Path, state: Path, page: str, text: str) -> Path:
     first, the page's own write never reads as a hand edit. The page's real path must stay inside the main
     checkout, so a symlinked folder cannot send the write elsewhere."""
     target = page_target(root, page)
-    write_atomically(state / "page.md", text)
+    write_atomically(state / copy_name(page), text)
     write_atomically(target, text)
     return target
 
 
+def is_html(page: str) -> bool:
+    """A page named .html is drawn as HTML (plan 0059 D1); any other as Markdown, as before."""
+    return Path(page).suffix.lower() == ".html"
+
+
+def copy_name(page: str) -> str:
+    """The name of the drawn copy in .git/task-board: one for each format, so that after a project switches its page
+    from Markdown to HTML, neither the out-of-date mark nor the restore hook can put the old Markdown copy, whose
+    text is not escaped for HTML, into the HTML page."""
+    return "page.html" if is_html(page) else "page.md"
+
+
 def page_target(root: Path, page: str) -> Path:
-    """The page's real path, which must stay inside the main checkout: OSError otherwise. Every write of the page,
-    the helper's and the restore hook's, goes through here."""
+    """The page's real path, which must stay inside the main checkout and be of the format its name gives:
+    OSError otherwise. Every write of the page, the helper's and the restore hook's, goes through here, so a symlink
+    cannot send a Markdown copy into a file served as HTML, nor the other way."""
     target = (root / page).resolve()
     if not target.is_relative_to(root.resolve()):
         raise OSError(f"the page {page} resolves to {target}, outside {root}")
+    if is_html(page) != is_html(target.name):
+        raise OSError(f"the page {page} resolves to {target}, of the other format")
     return target
 
 
@@ -728,7 +921,7 @@ def main_checkout_config(config: Config, root) -> Config:
         own = parse_config((root / CONFIG_FILE).read_text(encoding="utf-8"))
     except (OSError, BoardError):
         return replace(config, page=None, page_blocks=())
-    return replace(config, page=own.page, page_blocks=own.page_blocks, id_pattern=own.id_pattern)
+    return replace(config, page=own.page, page_blocks=own.page_blocks, id_pattern=own.id_pattern, slots=own.slots)
 
 
 def checkout_paths(cwd: Path):
@@ -852,7 +1045,7 @@ class Board:
 
     def open_issues(self) -> list:
         return json.loads(self.gh.run("issue", "list", "--repo", self.config.repo, "--state", "open", "--limit",
-                                      LIMIT, "--json", "number,title,createdAt,blockedBy,body,url,author,labels"))
+                                      LIMIT, "--json", "number,title,createdAt,blockedBy,body,url,author,labels,milestone"))
 
     def issue(self, number: int) -> dict:
         return json.loads(self.gh.run("issue", "view", str(number), "--repo", self.config.repo, "--json",
@@ -863,6 +1056,26 @@ class Board:
         day = since.astimezone(timezone.utc).strftime("%Y-%m-%d")
         return json.loads(self.gh.run("issue", "list", "--repo", self.config.repo, "--state", "all", "--limit",
                                       LIMIT, "--search", f"updated:>={day}", "--json", "number,url,comments"))
+
+    def closed_since(self, since: datetime) -> list:
+        """Issues closed on or after `since`'s day: what the HTML page's Done reads."""
+        day = since.astimezone(timezone.utc).strftime("%Y-%m-%d")
+        return json.loads(self.gh.run("issue", "list", "--repo", self.config.repo, "--state", "closed", "--limit",
+                                      LIMIT, "--search", f"closed:>={day}", "--json",
+                                      "number,title,url,closedAt,stateReason,milestone,body,author"))
+
+    def answered_jobs(self, numbers: list) -> dict:
+        """Of these closed issues, read one by one, the jobs for the user closed by an answer: number -> (the
+        answer, when it closed)."""
+        login, found = self.login(), {}
+        for number in numbers:
+            issue = json.loads(self.gh.run("issue", "view", str(number), "--repo", self.config.repo, "--json",
+                                           "number,body,author,state,closedAt,comments"))
+            answer = answer_of(issue.get("comments") or [], login)
+            closed = str(issue.get("state", "")).upper() == "CLOSED" and issue.get("closedAt")
+            if answer and closed and is_job(issue, self.config.id_pattern, login):  # not one closed by hand
+                found[number] = (answer, jobs.utc(issue["closedAt"]))
+        return found
 
     def login(self) -> str:
         """The account the token belongs to: every session's comments are written as it."""
@@ -1046,13 +1259,18 @@ class Board:
         return ready(items, issues, self.config.repo, priorities,
                      {number: self.priority_of(number, items) for number in candidates}, pattern, login)
 
-    def file(self, title: str, body: str, todo: bool, priority: str | None, blocked_by: str | None) -> int:
+    def file(self, title: str, body: str, todo: bool, priority: str | None, blocked_by: str | None,
+             goal: str | None = None, new_goal: bool = False) -> int:
         self.status_field()  # check the board, the workflows and the priority before creating anything on it
         self.refuse_while_item_added_is_on()
         chosen = self.priority_field().priority(priority) if todo else None
+        if goal:
+            self.ensure_goal(goal, new_goal)
         args = ["issue", "create", "--repo", self.config.repo, "--title", title, "--body", body]
         if blocked_by:
             args += ["--blocked-by", blocked_by]
+        if goal:
+            args += ["--milestone", goal]
         output = self.gh.run(*args).strip()
         match = ISSUE_URL.search(output)
         if match and match.group(1) != self.config.repo and match.group(1) == self.canonical_repo():
@@ -1074,6 +1292,55 @@ class Board:
             raise GhError(f"issue #{number} was created, but placing it on the board failed ({error}); it counts as"
                           f" {TRIAGE}. Run `queue {number}` on the user's ask or standing permission, or set it on the board.") from None
         return number
+
+    def ensure_goal(self, name: str, new: bool) -> None:
+        """A goal is a milestone (plan 0059 D2). An open one is used; a name no milestone has is made only with
+        `new`, so a misspelt goal does not start a second one; a closed one is refused."""
+        try:
+            jobs.check_line("the goal", name, self.config.id_pattern, GOAL_MAX)
+        except jobs.Invalid as error:
+            raise BoardError(str(error)) from None
+        found = self.milestones()
+        if found.get(name) == "open":
+            return
+        if name in found:
+            raise Refused(f"the goal {name!r} is a closed milestone; reopen it on GitHub, or name another")
+        if not new:
+            names = ", ".join(sorted(title for title, state in found.items() if state == "open")) or "none yet"
+            raise BoardError(f"no goal is called {name!r} (open goals: {names}); add --new to start it")
+        self.rest(f"repos/{self.config.repo}/milestones", "--method", "POST", "-f", f"title={name}")
+
+    def milestones(self) -> dict:
+        """Every milestone of the repository, open and closed, title -> "open" or "closed", read page by page. An
+        entry without a title or a known state stops the run: an incomplete list could let --new make a second
+        milestone of a name already taken."""
+        found, page = {}, 1
+        while True:
+            entries = json.loads(self.rest(f"repos/{self.config.repo}/milestones?state=all&per_page=100&page={page}"))
+            if not isinstance(entries, list):
+                raise GhError(f"the milestones came back in an unexpected shape: {str(entries)[:200]}")
+            for entry in entries:
+                title, state = (entry.get("title"), entry.get("state")) if isinstance(entry, dict) else (None, None)
+                if not isinstance(title, str) or not title.strip() or state not in ("open", "closed"):
+                    raise GhError(f"a milestone came back in an unexpected shape: {str(entry)[:200]}")
+                if found.get(title, state) != state:
+                    raise GhError(f"two milestones are called {title!r}, one open and one closed")
+                found[title] = state
+            if len(entries) < 100:
+                return found
+            if page >= MILESTONE_PAGES:
+                raise GhError(f"more than {100 * MILESTONE_PAGES} milestones: not read to the end")
+            page += 1
+
+    def set_goal(self, number: int, name: str | None, new: bool) -> None:
+        """Set an open issue's goal, or take it away with None."""
+        if number not in {issue["number"] for issue in self.open_issues()}:
+            raise Refused(f"issue #{number} is not open")
+        if name is None:
+            self.gh.run("issue", "edit", str(number), "--repo", self.config.repo, "--remove-milestone")
+            return
+        self.ensure_goal(name, new)
+        self.gh.run("issue", "edit", str(number), "--repo", self.config.repo, "--milestone", name)
 
     def queue(self, number: int, priority: str | None) -> None:
         """Accept a Triage item into Todo. Triage is the user's gate, so a session runs this only when the user
@@ -1268,6 +1535,19 @@ class Board:
         more = f"https://github.com/{self.config.repo}/issues?q=sort%3Aupdated-desc"
         return jobs.render_page(now, found_jobs, work, happened, since, blocks, more)
 
+    def html_page_text(self, now: datetime, blocks: list) -> str:
+        """The HTML page (plan 0059): queue and job state from the board only."""
+        items, login, pattern, repo = self.items(), self.login(), self.config.id_pattern, self.config.repo
+        issues = self.with_editors(self.open_issues(), items)
+        since = period_start(now)
+        todo = in_status(items, issues, repo, TODO, pattern, login)
+        priority_of = {number: self.priority_of(number, items) for number in todo}
+        closed_jobs = self.answered_jobs(triage_closed_blockers(items, issues, repo, pattern, login))
+        parts = html_parts(items, issues, self.closed_since(since), closed_jobs, repo,
+                           self.priority_field().priorities, priority_of, self.config.slots, since, pattern, login)
+        happened = events(self.updated_since(since), login)
+        return page_html.render(now, parts, happened, since, blocks, f"{repo} board")
+
 
 # ---- command line -----------------------------------------------------------------------------------------------
 
@@ -1285,6 +1565,14 @@ def parse_args(argv: list) -> argparse.Namespace:
     file_.add_argument("--title", required=True)
     file_.add_argument("--body", default="")
     file_.add_argument("--blocked-by")
+    file_.add_argument("--goal", help="the goal it serves: a milestone's name")
+    file_.add_argument("--new", action="store_true", help="start the goal if no milestone has its name")
+    goal = steps.add_parser("goal")
+    goal.add_argument("number", type=int)
+    which = goal.add_mutually_exclusive_group(required=True)
+    which.add_argument("--name", help="the goal: a milestone's name")
+    which.add_argument("--none", action="store_true", help="take the issue's goal away")
+    goal.add_argument("--new", action="store_true", help="start the goal if no milestone has its name")
     queue = steps.add_parser("queue")
     queue.add_argument("number", type=int)
     queue.add_argument("--priority", help="one of the Priority options; default: the middle one")
@@ -1333,6 +1621,8 @@ def parse_args(argv: list) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.step == "file" and args.triage and args.priority:
         parser.error("--priority goes with --todo: the user sets Priority when accepting a Triage item")
+    if args.step in ("file", "goal") and args.new and not (args.goal if args.step == "file" else args.name):
+        parser.error("--new goes with a goal's name")
     return args
 
 
@@ -1360,9 +1650,13 @@ def run_blocks(root: Path, command: tuple) -> list:
     return lines
 
 
+
+
 def draw(board: Board, root: Path, state: Path, now: datetime) -> Path:
     blocks = run_blocks(root, board.config.page_blocks) if board.config.page_blocks else []
-    return write_page(root, state, board.config.page, board.page_text(now, last_seen(state, now), blocks))
+    text = board.html_page_text(now, blocks) if is_html(board.config.page) else \
+        board.page_text(now, last_seen(state, now), blocks)
+    return write_page(root, state, board.config.page, text)
 
 
 def redraw(board: Board, root, state, now: datetime) -> None:
@@ -1383,8 +1677,9 @@ def redraw(board: Board, root, state, now: datetime) -> None:
 def mark_page_stale(board: Board, root: Path, state: Path, now: datetime) -> None:
     """Keep the last page drawn, its first line saying since when it is out of date."""
     try:
-        write_page(root, state, board.config.page, jobs.mark_stale((state / "page.md").read_text(encoding="utf-8"), now,
-                                                                   "the board could not be read"))
+        mark = page_html.mark_stale if is_html(board.config.page) else jobs.mark_stale
+        write_page(root, state, board.config.page, mark((state / copy_name(board.config.page)).read_text(encoding="utf-8"), now,
+                                                        "the board could not be read"))
     except OSError:
         pass
 
@@ -1402,7 +1697,7 @@ def restore_warnings(state, now: datetime) -> list:
             f" {state / 'restores.log'}): each is a sign of a missing helper command"]
 
 
-WRITE_STEPS = ("sync", "file", "queue", "claim", "release", "done", "ask", "answer", "progress", "note")
+WRITE_STEPS = ("sync", "file", "goal", "queue", "claim", "release", "done", "ask", "answer", "progress", "note")
 
 
 def find_config(start: Path) -> Path:
@@ -1445,8 +1740,11 @@ def main(argv: list, gh: Gh | None = None, cwd: Path | None = None, environ: dic
                     print(f"#{entry['number']}  {entry['priority']}  {entry['title']}")
                 print(f"{len(entries)} ready")
         elif args.step == "file":
-            number = board.file(args.title, args.body, args.todo, args.priority, args.blocked_by)
-            print(f"filed #{number} in {TODO if args.todo else TRIAGE}")
+            number = board.file(args.title, args.body, args.todo, args.priority, args.blocked_by, args.goal, args.new)
+            print(f"filed #{number} in {TODO if args.todo else TRIAGE}" + (f", goal {args.goal}" if args.goal else ""))
+        elif args.step == "goal":
+            board.set_goal(args.number, args.name, args.new)
+            print(f"#{args.number}: goal {args.name}" if args.name else f"#{args.number}: no goal")
         elif args.step == "queue":
             board.queue(args.number, args.priority)
             print(f"queued #{args.number} in {TODO} as {args.priority or board.priority_field().default_priority()}")

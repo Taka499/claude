@@ -5,7 +5,7 @@ description: Work a project's tasks on its GitHub board — find the next ready 
 
 # Task board
 
-A project that keeps its tasks on a GitHub board says so in its `CLAUDE.md`, and has a `.task-board.json` at its root. The board is the record of what is queued, who is working on it and what is done, so no project keeps a second list beside it. The helper `board.py`, beside this file, is the only way a session changes the board. It works by name and looks up the board's internal IDs itself, so a wrong ID cannot set the wrong field. `setup_board.py`, beside it, sets a board up. Design and decisions: the `Taka499/claude` repo's `plans/0030-issues-workflow.md`, `plans/0033-task-board-default.md` for setup, user-owned boards and `sync`, and `plans/0036-task-board-jobs-and-page.md` for jobs for the user, progress, notes and the attention page, and `plans/0039-task-board-needs-you-column.md` for the Needs you column and the `needs-you` label.
+A project that keeps its tasks on a GitHub board says so in its `CLAUDE.md`, and has a `.task-board.json` at its root. The board is the record of what is queued, who is working on it and what is done, so no project keeps a second list beside it. The helper `board.py`, beside this file, is the only way a session changes the board. It works by name and looks up the board's internal IDs itself, so a wrong ID cannot set the wrong field. `setup_board.py`, beside it, sets a board up. Design and decisions: the `Taka499/claude` repo's `plans/0030-issues-workflow.md`, `plans/0033-task-board-default.md` for setup, user-owned boards and `sync`, and `plans/0036-task-board-jobs-and-page.md` for jobs for the user, progress, notes and the attention page, `plans/0039-task-board-needs-you-column.md` for the Needs you column and the `needs-you` label, and `plans/0059-attention-page-html.md` for the attention page as HTML and goals.
 
 ## The board
 
@@ -19,6 +19,7 @@ A project that keeps its tasks on a GitHub board says so in its `CLAUDE.md`, and
 - **Priority** has the options Urgent, High, Medium and Low. An issue without one counts as the middle option, Medium. The user sets it. Where it lives depends on who owns the board:
   - **On an organization's board,** it is the organization's issue field `Priority`, set on the issue itself; the board shows it as a column. Its options are ranked by their own priority number, 1 the most urgent, whatever order they are listed in.
   - **On a user's board,** it is the board's own single-select field `Priority`, ranked in the order its options stand on the board. A user account has no issue fields.
+- **Goal** is the issue's GitHub milestone, one per issue: the HTML attention page groups work by it. `file --goal` and `goal` set it (§ Steps); the user may also set it on GitHub. An issue without one is listed under "No goal".
 - **Blocked** is not a column. It is GitHub's own issue dependency, set with `--blocked-by`, and the helper reads it.
 - **Ready work** is Todo with no open blocker, ordered by Priority, then oldest first. A job for the user is never ready work, and neither is an issue whose task-board block is malformed.
 - **A job for the user** is an issue of its own, of one of four kinds:
@@ -77,6 +78,7 @@ On 3, read the message and do not force the step another way. A step that failed
 3. **Filing:**
    - **The user asks for something to be done or queued:** `file --todo --title … [--priority …] [--body …] [--blocked-by 3,7]`.
    - **`/backlog`, an idea parked for later:** `file --triage --title …`.
+   - **Its goal:** add `--goal "<name>"` to either. A name no milestone has yet is refused, so a misspelt goal does not start a second one; add `--new` to start it. Later, `goal N --name "<name>" [--new]` sets an open issue's goal and `goal N --none` takes it away: on the user's ask, or on an issue you filed or claimed, never on a stranger's.
    - **A follow-up you find while working,** a bug outside your task or a gap the user should hear about: `file --triage --title … --body "Found while working on #N: …"`, then say in your reply "filed #M in Triage". Do not start on it: it is not ready work until it is queued (step 2).
 4. **An ExecPlan:** when the work needs one, cite `#N` in the plan's purpose, or in each milestone's Progress entry where every milestone has an issue, and comment the plan's path on each issue once.
 5. **Stopping before it is done:** `release N --branch <branch> --reason "…"`. It returns to Todo with your reason as a comment. Only the branch holding the claim may release it.
@@ -124,11 +126,25 @@ On 3, read the message and do not force the step another way. A step that failed
 
    `board.py job-state 312` prints a job's state, and the answer that closed it. `board.py holder 298` prints the issue as `owner/repo#298`, and the branch that holds its claim.
 9. **Progress, by the branch holding the claim:** `board.py progress 298 --branch <branch> --goal "…" --step 3 --of 5 --now "…" --next "…"`.
-10. **A coordinator's own call, or a finding:** `board.py note 298 --decided --text "…"` or `--finding`. This is a marked comment on any open issue; the page lists it under Since you last looked.
+10. **A coordinator's own call, or a finding:** `board.py note 298 --decided --text "…"` or `--finding`. This is a marked comment on any open issue; the page lists it under Since you last looked, or in the HTML page's Log.
 
 ## The attention page
 
-A project whose `.task-board.json` names a `page` gets one generated page that answers, without a click:
+A project whose `.task-board.json` names a `page` gets one generated page. A page named `.html` is drawn as HTML (below); any other name, such as `coord/board.md`, as Markdown.
+
+**The HTML page** (`plans/0059-attention-page-html.md`) reads in a pane about 560 px wide, light and dark. Queue and job state on it come from the board only:
+- **Needs you, on top:** one card per open job, oldest first: the question, its options with the advised one marked, what to type, what it holds up, and how long it has waited. The warning above 7 open jobs stays.
+- **Three lanes, the default view:**
+  - **Done since yesterday:** issues closed as completed since 00:00 yesterday, local time, jobs left out, grouped by goal. It no longer empties when the user types.
+  - **Running:** the In Progress work, "n of N" where `.task-board.json` sets `slots`, each with its progress, or that it waits for you.
+  - **Waiting, in order:** Todo with no open blocker in `ready`'s order, numbered, then blocked Todo. Each says what it waits for: you (a job), another issue, a free slot, or nothing ("ready"). Work in Triage whose blocking job was closed by an answer is listed after them, marked, as "answered, not queued", so an answer nobody acted on shows; then open work in any other column (put in Needs you or Done by hand, or in an option of the board's own), saying where it is. Every open issue is on the page once. A blocker of another repository is shown by its own link and title, never taken for a job here.
+- **By goal, one click away:** each goal with what is running, next, waiting and done. The chosen view is kept across redraws.
+- **Closed lines below:** the ideas in Triage, with their count; the log of answers, merges, calls and findings since 00:00 yesterday; and the output of `page_blocks`, under "From the project, not from the board".
+- **Card titles** are cut from the issue's title, before its first ` — `, `: ` or ` (`, and to at most 48 characters; the whole title is the tooltip.
+
+MulmoTerminal's Files pane shows the page in its Preview and reloads it within about a second of each redraw. The `Updated HH:MM` line counts its age in minutes, so a page that stopped being drawn shows it. A draw reads more than the Markdown page does (each Todo issue's Priority, the closed issues of the period); on a board of about 60 open issues it took 16 s.
+
+**The Markdown page** answers, without a click:
 - **Needs you:** a table, one row per open job, oldest first. Its columns are the linked number, the kind, the question, the options with their costs, the recommendation, what the job holds up, how long it has waited, and how to answer. A warning line appears above it when more than 7 are open (`plans/0038-task-board-needs-you-table.md`).
 - **The project's own blocks,** such as its goals, from `page_blocks`.
 - **In progress:** one line per claimed issue: its goal, step n of m, now, next, and whose turn it is. The turn is yours when a job holds the work up.
@@ -138,7 +154,7 @@ A project whose `.task-board.json` names a `page` gets one generated page that a
 - **The first line** reads `Updated HH:MM`, or `Out of date since HH:MM: …` when the board could not be read.
 - **Its settings** come from the main checkout's own `.task-board.json`.
 
-**The page is never the record:** it is drawn from the board, and the helper keeps the copy it drew in the main checkout's `.git/task-board/`. The hooks below put back any other change to the page, however it was made, and log it. `check` counts those catches, since each is a sign of a missing helper command. One change goes unlogged: one that lands in the instant between the helper's two writes (its copy, then the page) is overwritten by the helper's own write, so the page is still right, but nothing records the edit.
+**The page is never the record:** it is drawn from the board, and the helper keeps the copy it drew in the main checkout's `.git/task-board/`, one for each format (`page.md`, `page.html`), so a project that switches to HTML never gets its old Markdown copy put back into the HTML page. The hooks below put back any other change to the page, however it was made, and log it. `check` counts those catches, since each is a sign of a missing helper command. One change goes unlogged: one that lands in the instant between the helper's two writes (its copy, then the page) is overwritten by the helper's own write, so the page is still right, but nothing records the edit.
 
 **A project wires the hooks** in its `.claude/settings.json`:
 ```json
@@ -152,7 +168,7 @@ A project whose `.task-board.json` names a `page` gets one generated page that a
 - **SessionStart** has the session watch the page.
 - **FileChanged** puts the page back after a write by any program. Its group has no matcher: SessionStart names the page to watch.
 - **PostToolUse** puts it back too, and tells the session at once.
-- **Stop** stamps the time of the user's last typed message, which Since counts from, in any session that the hook runs in: wired in `.claude/settings.local.json` of the main checkout, that is every worktree's too. In the main checkout it then draws the page.
+- **Stop** stamps the time of the user's last typed message, which the Markdown page's Since counts from, in any session that the hook runs in: wired in `.claude/settings.local.json` of the main checkout, that is every worktree's too. In the main checkout it then draws the page.
 
 ## Rules
 
@@ -193,8 +209,9 @@ python3 -I ~/.claude/skills/task-board/setup_board.py <owner>/<repo> --checkout 
 Every step reads the board first and changes only what differs. So a rerun finishes a run that stopped partway, and changes nothing on a board already set up. The script ends with `check`. Exit status: 0 done, 1 something a person must decide (for example two boards with the repository's name), 2 `gh` failed.
 
 **Optional keys in `.task-board.json`,** for the attention page:
-- **`"page"`:** its path in the repository, such as `"coord/board.md"`;
-- **`"page_blocks"`:** a command, as a list of words run from the main checkout's root, whose output the page shows after Needs you, such as the project's goals;
+- **`"page"`:** its path in the repository, such as `"coord/board.html"` for the HTML page or `"coord/board.md"` for the Markdown one;
+- **`"slots"`:** how many issues may run at once, which the HTML page's Running shows as "n of N";
+- **`"page_blocks"`:** a command, as a list of words run from the main checkout's root, whose output the Markdown page shows after Needs you, and the HTML page last, closed;
 - **`"id_pattern"`:** a regular expression for the project's internal IDs, replacing the default (letters then digits, such as E193, or raw record IDs with an underscore and a digit).
 
 **Then, in the repository:**

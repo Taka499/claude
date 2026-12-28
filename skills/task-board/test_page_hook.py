@@ -60,6 +60,30 @@ class Hooks(unittest.TestCase):
         self.run_hook("restore", {"hook_event_name": "PostToolUse"})
         self.assertFalse((outside / "board.md").exists())
 
+    def test_an_html_page_is_restored_from_its_own_copy_never_the_markdown_one(self):
+        (self.root / ".task-board.json").write_text(json.dumps({"owner": "o", "project": 1, "repo": "o/r",
+                                                                "page": "coord/board.html"}))
+        (self.state / "page.md").write_text("- <script>alert(1)</script>\n")  # drawn before the switch
+        html_page = self.root / "coord" / "board.html"
+        html_page.write_text("edited by hand\n")
+        self.run_hook("restore", {"hook_event_name": "PostToolUse"})
+        self.assertEqual(html_page.read_text(), "edited by hand\n", "no HTML copy yet: nothing to restore")
+        (self.state / "page.html").write_text("<p>drawn</p>\n")
+        time.sleep(0.01)
+        html_page.write_text("edited again\n")
+        self.run_hook("restore", {"hook_event_name": "PostToolUse"})
+        self.assertEqual(html_page.read_text(), "<p>drawn</p>\n")
+
+    def test_an_html_page_linked_to_a_markdown_file_is_never_restored(self):
+        (self.root / ".task-board.json").write_text(json.dumps({"owner": "o", "project": 1, "repo": "o/r",
+                                                                "page": "coord/board.html"}))
+        (self.state / "page.md").write_text("- <script>alert(1)</script>\n")
+        self.page.write_text("by hand\n")  # coord/board.md
+        (self.root / "coord" / "board.html").symlink_to(self.page)
+        self.run_hook("restore", {"hook_event_name": "PostToolUse"})
+        self.assertEqual(self.page.read_text(), "by hand\n")
+        self.assertEqual(self.run_hook("session-start"), "")
+
     def test_a_project_without_a_page_gets_nothing(self):
         (self.root / ".task-board.json").write_text(json.dumps({"owner": "o", "project": 1, "repo": "o/r"}))
         self.assertEqual(self.run_hook("session-start"), "")
