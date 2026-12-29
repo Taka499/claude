@@ -37,8 +37,8 @@ A hook that parses the command text to *grant* a command inherits every gap in i
 
 ## Stdin in the Bash tool
 
-**The stdin a program inherits in a Bash tool command is not a terminal, and in a command that contains a heredoc it can stay open with nothing to read.** Two consequences for a script a session may run, where it has no pipe or redirection of its own:
-- `sys.stdin.isatty()` is false even with nothing piped in: stdin is then a character device that is not a terminal. A script that takes "not a terminal" for "input is piped" goes looking for input that is not there. Let an explicit argument, such as `-`, say that input comes from stdin.
+**In the Bash tool, the stdin a program inherits was not a terminal in either form measured, and in a command that contains a heredoc it can stay open with nothing to read.** Two consequences for a script a session may run, where it has no pipe or redirection of its own:
+- In a plain command with nothing piped in, `sys.stdin.isatty()` was false: stdin was a character device that is not a terminal. A script that takes "not a terminal" for "input is piped" goes looking for input that is not there. Let an explicit argument, such as `-`, say that input comes from stdin.
 - When the command text holds a heredoc, a later program in it can inherit a socket that gives neither data nor end of file, so one that reads stdin to its end can hang. Give such a program `< /dev/null`.
 
 (gkms-contest-ai, 2026-10-29; both measured again 2026-12-29 with Claude Code 2.1.358 on macOS: after a heredoc in the same command, a read found no data and no end of file within 3 s.)
