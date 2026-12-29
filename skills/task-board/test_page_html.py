@@ -134,6 +134,15 @@ class Rendering(unittest.TestCase):
         self.assertNotIn('href="http://', page)
         self.assertIn(f'href="{URL.format(3)}"', page)
 
+    def test_every_link_opens_a_new_tab(self):
+        page = render(parts(jobs=[decide_job()], ideas=[entry(2)],
+                            waiting=[entry(4, waits="issue", on=[(1, URL.format(1), "issue 1")])]))
+        links = re.findall(r"<a [^>]*>", page)
+        self.assertGreater(len(links), 3)
+        for found in links:
+            with self.subTest(link=found):
+                self.assertIn('target="_blank" rel="noopener noreferrer"', found)
+
     def test_open_work_in_another_column_says_where_it_is(self):
         page = render(parts(waiting=[entry(1, waits="status", status="Needs you"),
                                      entry(2, waits="status", status="Done")]))

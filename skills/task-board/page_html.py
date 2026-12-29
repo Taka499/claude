@@ -106,10 +106,13 @@ def short_title(title: str) -> str:
 
 
 def number_link(number: int, url: str, title: str = "") -> str:
-    """#N, linked to the issue where its URL has the safe shape, with the whole title as its tooltip."""
+    """#N, linked to the issue where its URL has the safe shape, with the whole title as its tooltip. The link opens
+    a new tab, so the page stays where it is (issue #115). In MulmoTerminal's Files pane the Preview's frame has no
+    allow-popups, so there a plain click is blocked, rather than the page being replaced by GitHub's refusal to be
+    framed, and Cmd+click opens the new tab."""
     tip = f' title="{esc(title)}"' if title else ""
     if LINKABLE.fullmatch(url or ""):
-        return f'<a href="{esc(url)}"{tip}>#{number}</a>'
+        return f'<a href="{esc(url)}" target="_blank" rel="noopener noreferrer"{tip}>#{number}</a>'
     return f"<span{tip}>#{number}</span>"
 
 
