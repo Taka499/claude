@@ -25,6 +25,10 @@ When writing tests for a function, cover explicitly:
 9. Negative (things that must NOT happen)
 10. Regression (bugs that actually occurred)
 
+## Tests that run git
+
+**Name a test's scratch repository branch something other than `main`, `master` or `develop`.** On this user's machines the global `reference-transaction` hook (`CLAUDE.md` § Git Operations) also guards a repository with no remote, which is what a scratch repository is. The first commit on such a branch passes, because it creates the branch; the second is refused with exit status 128 and "refusing to add a commit that is not a merge". So a fixture with one commit works, and the same fixture breaks when a test adds another. Use `git init -b work`, and let a test that needs a protected branch reach it by merges. (gkms-contest-ai, 2026-10-27; measured again 2026-12-29.)
+
 ## Verify the test actually fails
 
 A new test must be shown to go red when its target is broken: invert the condition, delete the guard, or revert the fix — watch it fail — restore. A test that passes against broken code is testing something else, and this is invisible unless checked.

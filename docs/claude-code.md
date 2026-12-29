@@ -35,6 +35,14 @@ A hook that parses the command text to *grant* a command inherits every gap in i
 
 **List your own jobs with `lsof -d cwd | grep "$PWD"`, not `ps` or `pgrep`.** Inside the sandbox `ps` fails with `operation not permitted` and `pgrep` with `Cannot get process list`; run outside it, each one is a permission prompt. `lsof -d cwd` lists every process whose working directory is under the project and works sandboxed: your servers, test runs and long jobs, plus the session's own `claude` and helper processes. (gkms-contest-ai, 2026-10-15: 18 prompts came from `ps` and `pgrep` after a written note against them; measured again 2026-10-26, Claude Code 2.1.310.)
 
+## Stdin in the Bash tool
+
+**Stdin in a Bash tool command is never a terminal, and in a command that contains a heredoc it can stay open with nothing to read.** Two consequences for a script a session may run:
+- `sys.stdin.isatty()` is false even with nothing piped in: stdin is then a character device that is not a terminal. A script that takes "not a terminal" for "input is piped" goes looking for input that is not there. Let an explicit argument, such as `-`, say that input comes from stdin.
+- When the command text holds a heredoc, the other programs in it get a socket that never reaches end of file, so one that reads stdin to its end hangs. Give such a program `< /dev/null`.
+
+(gkms-contest-ai, 2026-10-29; both measured again 2026-12-29 with Claude Code 2.1.358 on macOS: after a heredoc in the same command, a read found no data and no end of file within 3 s.)
+
 ## `gh` and git under the sandbox
 
 These apply only where Claude Code's Bash sandbox is on; global `CLAUDE.md` § Git Operations says when, and its first bullet sets the approvals named below.
