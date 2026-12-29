@@ -141,6 +141,7 @@ A project whose `.task-board.json` names a `page` gets one generated page. A pag
 - **By goal, one click away:** each goal with what is running, next, waiting and done. The chosen view is kept across redraws.
 - **Closed lines below:** the ideas in Triage, with their count; the log of answers, merges, calls and findings since 00:00 yesterday; and the output of `page_blocks`, under "From the project, not from the board".
 - **Card titles** are cut from the issue's title, before its first ` — `, `: ` or ` (`, and to at most 48 characters; the whole title is the tooltip.
+- **An issue's number links to it in a new tab** (issue #115). MulmoTerminal's Files pane runs the page in a frame without `allow-popups`, so there a click opens nothing; open the issue from a browser tab, or by its number on GitHub.
 
 MulmoTerminal's Files pane shows the page in its Preview and reloads it within about a second of each redraw. The `Updated HH:MM` line counts its age in minutes, so a page that stopped being drawn shows it. A draw reads more than the Markdown page does (each Todo issue's Priority, the closed issues of the period); on a board of about 60 open issues it took 16 s.
 

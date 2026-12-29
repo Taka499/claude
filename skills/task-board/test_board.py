@@ -1716,7 +1716,8 @@ class HtmlPage(unittest.TestCase):
         self.assertEqual(page, (state / "page.html").read_text())
         self.assertTrue(page.startswith("<!DOCTYPE html>"))
         self.assertIn("Running · 1 of 2", page)
-        self.assertIn(f'<a href="{url(6)}" title="the job">#6</a> answered B', page)
+        self.assertIn(f'<a href="{url(6)}" target="_blank" rel="noopener noreferrer" title="the job">#6</a> answered B',
+                      page)
         self.assertIn("Done since yesterday · 1", page)
         self.assertIn("Speed · 1", page)
         gh.fail_on = "issue-closed"
