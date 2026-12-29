@@ -12,7 +12,7 @@ Issue #113. gkms-contest-ai collected five proposed lessons in its issue #13 (20
 
 - **Scratch repository:** `git init -b develop` with no remote; the first commit exited 0, the second 128 with the hook's message. The proposal said that no commit is possible; the entry corrects that.
 - **Stdin, Claude Code 2.1.358:** in a plain command `isatty()` was false and stdin a character device. In a command with a heredoc, a later program's stdin was a socket, and `select` found nothing to read and no end of file in 3 s.
-- **Unpickling, Python 3.13.7, spawn:** with the module loaded under the main guard, `ProcessPoolExecutor(1)` raised `BrokenProcessPool`, and `Pool(1)` gave no answer in 6 s after its worker died once with `ModuleNotFoundError`. Loaded at the top level, the executor's worker returned the result.
+- **Unpickling, Python 3.13.7, spawn:** with the module loaded under the main guard, `ProcessPoolExecutor(1)` raised `BrokenProcessPool`, and `Pool(1)` gave no answer in 6 s after its worker died once with `ModuleNotFoundError`. Loaded at the top level, the executor's worker returned the result; loaded in the pool's `initializer`, both `Pool` and the executor did.
 
 ## Not taken
 
